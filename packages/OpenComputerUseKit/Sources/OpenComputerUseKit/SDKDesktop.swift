@@ -73,13 +73,32 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, @unchecked Sendable {
     public var cleanupTimeout: TimeInterval { configured ? 10 : 1 }
 
     public func capabilities() -> [String: [String: Any]] {
+        let accessibilityGranted = AXIsProcessTrusted()
+        let screenCaptureGranted = CGPreflightScreenCaptureAccess()
+        // Only pay for the authorization diagnosis when something is actually
+        // unavailable; a stale record is invisible to the runtime preflight.
+        let staleAuthorization = !(accessibilityGranted && screenCaptureGranted)
+            && PermissionDiagnostics.current().hasStaleAuthorization
+
         func availability(_ granted: Bool) -> [String: Any] {
-            granted ? ["status": "available"] : ["status": "unavailable", "reason": ["code": "PERMISSION_REQUIRED", "message": "Permission has not been granted to this app agent"]]
+            guard !granted else { return ["status": "available"] }
+
+            if staleAuthorization {
+                return [
+                    "status": "unavailable",
+                    "reason": [
+                        "code": "PERMISSION_STALE_SIGNATURE",
+                        "message": "The system authorization belongs to a different build signature, so toggling it in System Settings or relaunching cannot help. Reset the stale record with tccutil and authorize this build again.",
+                    ],
+                ]
+            }
+
+            return ["status": "unavailable", "reason": ["code": "PERMISSION_REQUIRED", "message": "Permission has not been granted to this app agent"]]
         }
-        let trusted = availability(AXIsProcessTrusted())
+        let trusted = availability(accessibilityGranted)
         var result = Dictionary(uniqueKeysWithValues: ["accessibility", "click", "performSecondaryAction", "scroll", "typeText", "pressKey", "setValue", "query", "selectText", "backgroundKeyboard"].map { ($0, trusted) })
-        result["screenshot"] = availability(CGPreflightScreenCaptureAccess())
-        result["drag"] = availability(AXIsProcessTrusted() && CGPreflightScreenCaptureAccess())
+        result["screenshot"] = availability(screenCaptureGranted)
+        result["drag"] = availability(accessibilityGranted && screenCaptureGranted)
         result["screenshotFormats"] = result["screenshot"]
         result["virtualDisplay"] = AgentDisplay.shared.isSupported ? trusted : ["status": "unsupported", "reason": ["code": "UNSUPPORTED_CAPABILITY", "message": "Virtual displays are unavailable"]]
         result["lockedUse"] = protection?.availability() ?? ["status": "unsupported", "reason": ["code": "UNSUPPORTED_CAPABILITY", "message": "Locked Use requires the signed app runtime"]]
