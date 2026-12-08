@@ -58,6 +58,7 @@
 - 辅助 drag panel 会跳转到对应的 `System Settings` 页面；点击 `Allow` 后，panel 会从主窗口里的按钮位置做一段 spring + curved frame 的入场，再落到 `System Settings` 内容区下沿。panel 默认保持在窗口右侧内容区下方居中并固定贴近窗口底边，不再依赖实时扫描权限页内部 `+ / -` 控件行；窗口层级上会显式排在当前 `System Settings` 窗口之上，避免被权限列表内容盖住，同时尽量减少对系统设置自身滚动区域的干扰。panel 内也补了显式返回按钮，允许用户中断当前 guidance、回到 onboarding 主窗口重新选择权限步骤。
 - SDK 复用同一套拖拽 UI，但保持请求存活至拖拽被接受、完成或关闭；成功 drop 立即收起浮层并结束 SDK 引导，取消 drop 保留面板。SDK 仅返回 runtime preflight 状态，不从拖拽结果推断授权；窗口不会自行退出/重启协议进程，宿主在结束后关闭会话并用新 helper 复查。
 - 旧 CLI/app 模式的权限状态会合并 TCC 持久授权记录与当前 app 进程的 runtime preflight：TCC 中任一匹配 client 已授权即可视为 granted，避免 CLI 子进程与 GUI app 对授权状态看到不一致的结果；如果当前 `.app` 进程已经通过 `AXIsProcessTrusted()` / `CGPreflightScreenCaptureAccess()`，也会立即视为 granted，避免 stale 或不匹配的 TCC path 记录让 onboarding 浮层继续停留。正式 release 仍以 CI 打出来的 `Cherry Computer Use.app` 为准，而本地 debug/dev 打包现在显式命名为 `Cherry Computer Use (Dev).app`，并在 dev bundle 运行时优先认当前 dev 副本，避免系统设置里出现两个完全同名的条目。
+- 授权失效与未授权分开报告：辅助功能/屏幕录制授权记录里带着签发时的 designated requirement，签名主体（Team ID）变更、重新签名或 ad-hoc 重建后，TCC 仍留着那条记录、系统设置里的开关还是亮的，但请求一律失败，重启和反复勾选都不会恢复。`PermissionAuthorizationState` 用「上次观察到可用的签名身份」与当前签名比对，把这种情况报成 `staleSignature`，`PermissionRepair` 再按 bundle identifier 执行 `tccutil reset` 并重新请求系统提示；路径键的旧记录 `tccutil` 清不到，只作为已知局限报给调用方。
 
 ### 2. MCP 层
 

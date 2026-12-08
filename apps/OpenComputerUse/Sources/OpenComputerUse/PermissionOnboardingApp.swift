@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import OpenComputerUseKit
 import QuartzCore
+import os
 
 @MainActor
 enum PermissionOnboardingApp {
@@ -228,6 +229,7 @@ final class PermissionContentController: NSViewController {
     private let completionLabel = NSTextField(labelWithString: "All required permissions are enabled.")
     private let refreshTimerInterval: TimeInterval = 0.25
     private let relaunchPromptDelay: TimeInterval = 1.5
+    private let repairLogger = Logger(subsystem: "com.cherryai.cherrystudio.computer-use", category: "PermissionRepair")
 
     private var activeGuidance: SystemPermissionKind?
     private var refreshTimer: Timer?
@@ -282,6 +284,22 @@ final class PermissionContentController: NSViewController {
     private func requestPermission(_ permission: SystemPermissionKind, sourceFrameInScreen: CGRect?) {
         requestedPermissions[permission] = Date()
         delegate?.permissionContentController(self, didRequestPermission: permission, sourceFrameInScreen: sourceFrameInScreen)
+    }
+
+    /// Clears an authorization that belongs to a different signing identity and
+    /// asks the system to register this build. Deliberately does not arm the
+    /// relaunch prompt: restarting cannot help until the user authorizes the
+    /// current build.
+    private func repairStaleAuthorization(_ permission: SystemPermissionKind) {
+        do {
+            try PermissionRepair.resetStaleAuthorization(for: permission)
+        } catch {
+            repairLogger.error("Could not reset the stale authorization: \(error.localizedDescription, privacy: .public)")
+        }
+
+        PermissionRepair.requestSystemPrompt(for: permission)
+        PermissionSupport.openSystemSettings(for: permission)
+        refreshState()
     }
 
     @objc private func handleDone() {
@@ -410,6 +428,9 @@ final class PermissionContentController: NSViewController {
 
                 self.requestPermission(requestedPermission, sourceFrameInScreen: sourceFrameInScreen)
             }
+            card.onRepair = { [weak self] requestedPermission in
+                self?.repairStaleAuthorization(requestedPermission)
+            }
             cardsContainer.addArrangedSubview(card)
             card.widthAnchor.constraint(equalToConstant: PermissionOnboardingLayout.cardWidth).isActive = true
         }
@@ -429,6 +450,7 @@ final class PermissionContentController: NSViewController {
 @MainActor
 final class PermissionCardView: NSView {
     var onAllow: ((SystemPermissionKind, CGRect?) -> Void)?
+    var onRepair: ((SystemPermissionKind) -> Void)?
 
     private let permission: SystemPermissionKind
     private let diagnostics: PermissionDiagnostics
@@ -492,9 +514,11 @@ final class PermissionCardView: NSView {
         title.font = NSFont.systemFont(ofSize: 20, weight: .bold)
         title.textColor = NSColor(calibratedWhite: 0.18, alpha: 1)
 
-        let subtitle = NSTextField(labelWithString: restartRequired ? "Restart to finish enabling this permission" : permission.subtitle)
+        let subtitle = NSTextField(labelWithString: subtitleText())
         subtitle.font = NSFont.systemFont(ofSize: 14, weight: .regular)
-        subtitle.textColor = NSColor(calibratedWhite: 0.42, alpha: 1)
+        subtitle.textColor = staleSignature
+            ? NSColor(calibratedRed: 0.62, green: 0.35, blue: 0.05, alpha: 1)
+            : NSColor(calibratedWhite: 0.42, alpha: 1)
 
         labels.addArrangedSubview(title)
         labels.addArrangedSubview(subtitle)
@@ -510,7 +534,7 @@ final class PermissionCardView: NSView {
             let done = StatusChipView(text: "Done", foreground: NSColor(calibratedRed: 0.16, green: 0.50, blue: 0.23, alpha: 1), background: NSColor(calibratedRed: 0.93, green: 0.98, blue: 0.94, alpha: 1))
             content.addArrangedSubview(done)
         } else {
-            let button = PrimaryActionButton(title: restartRequired ? "Restart" : "Allow", target: self, action: #selector(handleAllow))
+            let button = PrimaryActionButton(title: actionTitle(), target: self, action: #selector(handleAllow))
             actionButton = button
             content.addArrangedSubview(button)
             button.widthAnchor.constraint(equalToConstant: PermissionOnboardingLayout.actionButtonWidth).isActive = true
@@ -536,7 +560,35 @@ final class PermissionCardView: NSView {
 
     @objc
     private func handleAllow() {
+        if staleSignature {
+            onRepair?(permission)
+            return
+        }
+
         onAllow?(permission, actionButtonScreenFrame())
+    }
+
+    /// The system still holds an authorization for a different signing
+    /// identity: the switch is on, the request fails, and nothing the user can
+    /// toggle helps. Only a reset plus a fresh authorization fixes it.
+    private var staleSignature: Bool {
+        diagnostics.state(for: permission) == .staleSignature
+    }
+
+    private func actionTitle() -> String {
+        if staleSignature {
+            return "Fix"
+        }
+
+        return restartRequired ? "Restart" : "Allow"
+    }
+
+    private func subtitleText() -> String {
+        if staleSignature {
+            return "Authorization is stale: the system granted it to a different build signature. Reset it and authorize this build again."
+        }
+
+        return restartRequired ? "Restart to finish enabling this permission" : permission.subtitle
     }
 
     private func actionButtonScreenFrame() -> CGRect? {

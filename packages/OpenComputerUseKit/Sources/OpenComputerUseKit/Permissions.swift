@@ -67,11 +67,49 @@ public enum SystemPermissionKind: String, CaseIterable, Sendable {
 public struct PermissionDiagnostics: Sendable {
     public let accessibilityTrusted: Bool
     public let screenCaptureGranted: Bool
+    public let accessibilityState: PermissionAuthorizationState
+    public let screenCaptureState: PermissionAuthorizationState
 
-    public static func current() -> PermissionDiagnostics {
+    public init(
+        accessibilityTrusted: Bool,
+        screenCaptureGranted: Bool,
+        accessibilityState: PermissionAuthorizationState? = nil,
+        screenCaptureState: PermissionAuthorizationState? = nil
+    ) {
+        let resolvedAccessibilityState = accessibilityState ?? (accessibilityTrusted ? .granted : .missing)
+        let resolvedScreenCaptureState = screenCaptureState ?? (screenCaptureGranted ? .granted : .missing)
+
+        self.accessibilityState = resolvedAccessibilityState
+        self.screenCaptureState = resolvedScreenCaptureState
+        self.accessibilityTrusted = resolvedAccessibilityState == .staleSignature ? false : accessibilityTrusted
+        self.screenCaptureGranted = resolvedScreenCaptureState == .staleSignature ? false : screenCaptureGranted
+    }
+
+    public static func current(ledger: PermissionIdentityLedger = .standard()) -> PermissionDiagnostics {
         let persisted = TCCAuthorizationStore.current
         let runtimeAccessibilityTrusted = AXIsProcessTrusted()
         let runtimeScreenCaptureGranted = CGPreflightScreenCaptureAccess()
+
+        let currentIdentity = PermissionIdentity.current()
+        let client = PermissionSupport.currentClientKey()
+        // Read before recording: the ledger is the evidence of the identity
+        // that last worked, and this run may be the one that changed.
+        let recordedIdentity = ledger.recordedIdentity(for: client)
+
+        if runtimeAccessibilityTrusted || runtimeScreenCaptureGranted, let currentIdentity {
+            ledger.record(currentIdentity, for: client)
+        }
+
+        let accessibilityState = permissionAuthorizationState(
+            runtimeGranted: runtimeAccessibilityTrusted || persisted.accessibility == true,
+            recordedIdentity: recordedIdentity,
+            currentIdentity: currentIdentity
+        )
+        let screenCaptureState = permissionAuthorizationState(
+            runtimeGranted: runtimeScreenCaptureGranted || persisted.screenRecording == true,
+            recordedIdentity: recordedIdentity,
+            currentIdentity: currentIdentity
+        )
 
         return PermissionDiagnostics(
             accessibilityTrusted: permissionGranted(
@@ -81,12 +119,14 @@ public struct PermissionDiagnostics: Sendable {
             screenCaptureGranted: permissionGranted(
                 persisted: persisted.screenRecording,
                 runtime: runtimeScreenCaptureGranted
-            )
+            ),
+            accessibilityState: accessibilityState,
+            screenCaptureState: screenCaptureState
         )
     }
 
     public var summary: String {
-        "Permissions: accessibility=\(accessibilityTrusted ? "granted" : "missing"), screenRecording=\(screenCaptureGranted ? "granted" : "missing")"
+        "Permissions: accessibility=\(describe(.accessibility, state: accessibilityState)), screenRecording=\(describe(.screenRecording, state: screenCaptureState))"
     }
 
     /// A read-only snapshot for host integrations; does not request permissions.
@@ -97,6 +137,9 @@ public struct PermissionDiagnostics: Sendable {
             "screenCaptureGranted": screenCaptureGranted,
             "allGranted": allGranted,
             "missingPermissions": missingPermissions.map(\.rawValue),
+            "accessibilityState": accessibilityState.rawValue,
+            "screenCaptureState": screenCaptureState.rawValue,
+            "staleSignature": hasStaleAuthorization,
         ]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
@@ -104,6 +147,28 @@ public struct PermissionDiagnostics: Sendable {
 
     public var missingPermissions: [SystemPermissionKind] {
         SystemPermissionKind.allCases.filter { !isGranted($0) }
+    }
+
+    public var authorizationState: PermissionAuthorizationState {
+        if accessibilityState == .staleSignature {
+            return .staleSignature
+        }
+
+        return accessibilityState
+    }
+
+    public func state(for permission: SystemPermissionKind) -> PermissionAuthorizationState {
+        switch permission {
+        case .accessibility: return accessibilityState
+        case .screenRecording: return screenCaptureState
+        }
+    }
+
+    /// True when the system still holds an authorization this build cannot use.
+    /// Relaunching or toggling the switch does not help; the stale record has
+    /// to be reset and the current build authorized again.
+    public var hasStaleAuthorization: Bool {
+        accessibilityState == .staleSignature || screenCaptureState == .staleSignature
     }
 
     public func isGranted(_ permission: SystemPermissionKind) -> Bool {
@@ -117,6 +182,14 @@ public struct PermissionDiagnostics: Sendable {
 
     public var allGranted: Bool {
         accessibilityTrusted && screenCaptureGranted
+    }
+
+    private func describe(_ permission: SystemPermissionKind, state: PermissionAuthorizationState) -> String {
+        switch state {
+        case .granted: return "granted"
+        case .missing: return "missing"
+        case .staleSignature: return "stale-signature"
+        }
     }
 }
 
@@ -141,6 +214,13 @@ public enum PermissionSupport {
 
     public static func isOpenComputerUseBundleIdentifier(_ bundleIdentifier: String?) -> Bool {
         bundleIdentifier == Self.bundleIdentifier || bundleIdentifier == developmentBundleIdentifier
+    }
+
+    /// Key the identity ledger uses to remember the signing identity that last
+    /// worked. Keyed by the running bundle so a release build and a dev build
+    /// never overwrite each other's record.
+    public static func currentClientKey(bundle: Bundle = .main) -> String {
+        bundle.bundleIdentifier ?? bundleIdentifier
     }
 
     public static func currentAppBundleURL() -> URL? {
