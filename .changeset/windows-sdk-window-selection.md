@@ -1,5 +1,5 @@
 ---
-"@cherrystudio/computer-use": patch
+"@cherrystudio/computer-use": minor
 ---
 
-Skip hidden or degenerate Windows SDK window candidates and fall back to a usable top-level window in the same process when its reported main window is unsuitable.
+List eligible windows in a Windows app session with `listWindows` and observe one with `getAppState({ windowId })`. Default and explicit selection share candidate filtering, so a hidden or degenerate main window no longer masks a usable window. Actions stay bound to the observed window.

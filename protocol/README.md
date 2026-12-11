@@ -26,6 +26,7 @@ The native server must own a private control connection and its helper resources
 | `openAppSession` | `OpenAppSessionInput` | `AppSession` |
 | `listAppSessions` | empty object | `AppSessionList` |
 | `stopAppSession` | `AppSessionInput` | `StopAppSessionResult` |
+| `listWindows` | `AppSessionInput` | `WindowList` |
 | `getAppState` | `ObserveInput` | `Snapshot` |
 | `act` | `Action` | `ActionResult` |
 | `perform` | `Action` | `PerformResult` |
@@ -71,6 +72,14 @@ active backend call to settle, then drops its snapshots and native references;
 only then does it acknowledge the matching ID and `cleanup: complete`.
 A dispatched stop is irreversible even if its request is cancelled. Repeating a
 stop is safe, and other app contexts remain usable. No target application is quit.
+
+Windows exposes the `windowSelection` capability. `listWindows({ appSessionId })`
+returns visible, usable top-level windows for the bound app, with opaque session-scoped
+IDs and titles. Pass a listed ID to `getAppState({ appSessionId, windowId })`.
+A closed, no-longer-eligible, or foreign window ID returns `TARGET_UNAVAILABLE`
+with effect `none`. Without an ID, Windows keeps the discovered default while it
+remains eligible and falls back to another candidate if needed. Action refresh
+always reobserves the window from the input snapshot.
 
 A one-second cleanup deadline produces `CLEANUP_FAILED` and leaves the context
 stopping if native work has not settled. The runtime disables desktop operations;
