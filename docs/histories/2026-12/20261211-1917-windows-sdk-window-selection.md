@@ -1,0 +1,16 @@
+## [2026-12-11 19:17] | 修复 Windows SDK 窗口选择
+
+### 用户诉求
+
+修复文件资源管理器被绑定到 1×1 辅助窗的问题。选窗规则适用于所有 Windows 应用。
+
+### 实现与验证
+
+- SDK 从进程的可见顶层窗口中排除任一边长不超过 1 像素的候选。普通进程优先使用合格的主窗口，其次使用首个合格候选。托管应用继续按 frame HWND 区分。
+- PowerShell 回归覆盖退化主窗口、主窗口不在可见候选中、没有合格窗口、可用主窗口优先，以及多个托管应用并存。
+- 真实 Windows 11 文件资源管理器待验收。
+
+### 主要文件
+
+- `apps/OpenComputerUseWindows/sdk.ps1`
+- `scripts/tests/windows-sdk-observation.test.ps1`

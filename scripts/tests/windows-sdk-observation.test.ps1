@@ -11,13 +11,19 @@ foreach ($name in @('runtime.ps1', 'sdk.ps1', 'sdk_apps.ps1')) {
 }
 $functions = $sdk.FindAll({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -in @('Observe-SDK', 'Get-SDKActions', 'Get-SDKSecondaryActions')
+    $node.Name -in @('Observe-SDK', 'Get-SDKActions', 'Get-SDKSecondaryActions', 'Get-SDKRunningTargets')
 }, $true)
-if ($functions.Count -ne 3) { throw 'Production SDK observation functions missing' }
+if ($functions.Count -ne 4) { throw 'Production SDK observation functions missing' }
 foreach ($function in $functions) { Invoke-Expression $function.Extent.Text }
 
 Add-Type @'
 public static class OCUWin32 {
+    public static long[] Windows = new long[0];
+    public static long[] AllTopLevelWindows() { return Windows; }
+    public static uint OwnerProcessOf(System.IntPtr hwnd) { return 42; }
+    public static string ClassNameOf(System.IntPtr hwnd) {
+        return hwnd.ToInt64() >= 200 ? "ApplicationFrameWindow" : "FixtureWindow";
+    }
     public static string WindowTextOf(System.IntPtr hwnd) { return "Fixture " + hwnd.ToInt64(); }
 }
 '@
@@ -61,3 +67,37 @@ foreach ($payload in @('{}', '{"includeAX":true,"includeScreenshot":true}',
     }
 }
 Write-Output 'Embedded bridge syntax and production SDK observation modes passed (instrumented dependencies).'
+
+function Get-Process($Id) { [pscustomobject]@{ Id = $Id; MainWindowHandle = $script:mainWindow } }
+function Get-WindowRectFrame($hwnd) {
+    if ($hwnd.ToInt64() -eq 101) { return @{ width = 1; height = 1 } }
+    return @{ width = 300; height = 200 }
+}
+function Get-SDKTarget($process, $hwnd) {
+    # A classic process has one identity; frame windows may host distinct apps.
+    $identity = if ($hwnd -ge 200) { "fixture.frame.$hwnd" } else { 'fixture.classic' }
+    @{ pid = $process.Id; hwnd = $hwnd; identity = $identity }
+}
+
+$script:mainWindow = 101
+[OCUWin32]::Windows = @(101, 102)
+$targets = @(Get-SDKRunningTargets)
+Assert ($targets.Count -eq 1 -and $targets[0].hwnd -eq 102) 'A 1x1 main window displaced a usable window'
+
+[OCUWin32]::Windows = @(102)
+$targets = @(Get-SDKRunningTargets)
+Assert ($targets.Count -eq 1 -and $targets[0].hwnd -eq 102) 'A main window outside the visible candidates was selected'
+
+[OCUWin32]::Windows = @(101)
+Assert (@(Get-SDKRunningTargets).Count -eq 0) 'A process with only a 1x1 window was exposed as a target'
+
+$script:mainWindow = 103
+[OCUWin32]::Windows = @(102, 103)
+$targets = @(Get-SDKRunningTargets)
+Assert ($targets.Count -eq 1 -and $targets[0].hwnd -eq 103) 'A usable main window lost its preference'
+
+[OCUWin32]::Windows = @(103, 201, 202)
+$targets = @(Get-SDKRunningTargets)
+Assert ($targets.Count -eq 2 -and 201 -in $targets.hwnd -and 202 -in $targets.hwnd) 'Distinct hosted applications lost their frame windows'
+
+Write-Output 'Windows SDK discovery selected usable windows and preserved distinct hosted targets.'

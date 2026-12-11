@@ -81,14 +81,20 @@ function Get-SDKRunningTargets {
     foreach ($processId in $byProcess.Keys) {
         $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
         if ($null -eq $process) { continue }
-        $handles = @($byProcess[$processId])
+        $handles = @($byProcess[$processId] | Where-Object {
+            $bounds = Get-WindowRectFrame $_
+            $null -ne $bounds -and $bounds.width -gt 1 -and $bounds.height -gt 1
+        })
+        if ($handles.Count -eq 0) { continue }
+
         $frames = @($handles | Where-Object { [OCUWin32]::ClassNameOf($_) -eq 'ApplicationFrameWindow' })
+        $main = [IntPtr][long]$process.MainWindowHandle
         if ($frames.Count -gt 0) {
             $pool = $frames
-        } elseif ([long]$process.MainWindowHandle -ne 0) {
-            $pool = @([IntPtr][long]$process.MainWindowHandle)
+        } elseif ($main -in $handles) {
+            $pool = @($main)
         } else {
-            continue
+            $pool = @($handles[0])
         }
         foreach ($handle in $pool) {
             try {
