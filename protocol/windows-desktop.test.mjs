@@ -18,6 +18,8 @@ test('Windows SDK engine handles Chinese targets and all seven actions', {
   assert.ok(app, 'start the Windows actions fixture in the same interactive session')
   assert.equal((await client.listApps()).find(item => item.name === fixtureName).id, app.id)
   const session = await client.openAppSession({ appId: app.id })
+  const capabilities = (await client.getCapabilities()).capabilities
+  assert.equal(capabilities.find(capability => capability.name === 'windowSelection')?.availability.status, 'available')
   const windows = await client.listWindows({ appSessionId: session.id })
   const sibling = windows.find(window => window.title === 'Cherry SDK Sibling')
   const main = windows.find(window => window.title === 'Cherry SDK Actions')

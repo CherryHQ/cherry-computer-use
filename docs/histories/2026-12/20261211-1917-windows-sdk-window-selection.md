@@ -10,7 +10,8 @@
 - PowerShell 回归覆盖退化主窗口、主窗口不在可见候选中、没有合格窗口、可用主窗口优先，以及多个托管应用并存。
 - 新增 `listWindows` 与 `getAppState({ windowId })`。窗口 ID 限于应用会话，动作回读沿用原窗口。
 - Windows 和 Linux 双窗 fixture 覆盖显式观察、动作回读和窗口关闭。Linux 同名窗仍可通过 AT-SPI 观察和执行语义动作，无法唯一匹配显示窗口时拒绝截图和全局输入。
-- macOS 复用 AX 窗口和已有的 CGWindowID 观察路径。双窗实测需要辅助功能权限。
+- macOS 复用 AX 窗口和已有的 CGWindowID 观察路径。签名开发版通过真实双窗列窗、按 ID 观察、截图和失效 ID 验收。
+- 实测发现 Swift 与 Go 的协议响应漏报 `windowSelection`，已补齐并增加能力返回回归测试。
 - 真实 Windows 11 文件资源管理器待验收。
 
 ### 主要文件

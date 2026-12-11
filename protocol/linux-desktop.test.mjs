@@ -41,6 +41,8 @@ test('Linux SDK selects same-title windows by identity and keeps action readback
   }
   assert.ok(app)
   const { id: appSessionId } = await client.openAppSession({ appId: app.id })
+  const capabilities = (await client.getCapabilities()).capabilities
+  assert.equal(capabilities.find(capability => capability.name === 'windowSelection')?.availability.status, 'available')
   const windows = await client.listWindows({ appSessionId })
   assert.equal(windows.length, 2)
   assert.equal(windows[0].title, windows[1].title)

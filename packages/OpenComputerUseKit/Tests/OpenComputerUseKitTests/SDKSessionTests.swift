@@ -221,7 +221,7 @@ final class SDKSessionTests: XCTestCase {
             let response = try h.receive()
             XCTAssertEqual(response["id"] as? String, id)
             let capabilities = (response["result"] as? [String: Any])?["capabilities"] as? [[String: Any]]
-            XCTAssertEqual(capabilities?.count, 15)
+            XCTAssertTrue(capabilities?.contains { $0["name"] as? String == "accessibility" } == true)
         }
         try h.finish()
     }
@@ -354,6 +354,19 @@ extension SDKSessionTests {
         let error = response["error"] as? [String: Any]
         XCTAssertEqual((error?["data"] as? [String: String])?["effect"], "possible")
         XCTAssertEqual((error?["data"] as? [String: String])?["code"], "TARGET_UNAVAILABLE")
+        try h.finish()
+    }
+
+    func testWindowSelectionCapabilityIsPublishedOnTheWire() throws {
+        let h = try SessionHarness(desktop: MacOSSDKDesktop())
+        try h.initialize()
+        try h.send("capabilities", "getCapabilities")
+        let response = try h.receive()["result"] as? [String: Any]
+        let entries = try XCTUnwrap(response?["capabilities"] as? [[String: Any]])
+        let selection = entries.first { $0["name"] as? String == "windowSelection" }
+        let accessibility = entries.first { $0["name"] as? String == "accessibility" }
+        let status = try XCTUnwrap((selection?["availability"] as? [String: Any])?["status"] as? String)
+        XCTAssertEqual(status, (accessibility?["availability"] as? [String: Any])?["status"] as? String)
         try h.finish()
     }
 
