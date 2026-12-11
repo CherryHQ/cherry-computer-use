@@ -73,13 +73,16 @@ only then does it acknowledge the matching ID and `cleanup: complete`.
 A dispatched stop is irreversible even if its request is cancelled. Repeating a
 stop is safe, and other app contexts remain usable. No target application is quit.
 
-Windows exposes the `windowSelection` capability. `listWindows({ appSessionId })`
-returns visible, usable top-level windows for the bound app, with opaque session-scoped
-IDs and titles. Pass a listed ID to `getAppState({ appSessionId, windowId })`.
-A closed, no-longer-eligible, or foreign window ID returns `TARGET_UNAVAILABLE`
-with effect `none`. Without an ID, Windows keeps the discovered default while it
-remains eligible and falls back to another candidate if needed. Action refresh
-always reobserves the window from the input snapshot.
+The `windowSelection` capability exposes `listWindows({ appSessionId })` on
+macOS, Windows, and Linux. Pass a listed ID to `getAppState({ appSessionId, windowId })`.
+macOS uses the existing native window IDs from the bound application. Windows and
+Linux scope IDs to the app session, reject unavailable or foreign window IDs with
+`TARGET_UNAVAILABLE` and effect `none`, and refresh the input snapshot's window
+after an action. Without an ID, Windows retains the discovered window while
+eligible and falls back to another candidate. Linux selects the active or showing
+AT-SPI window, with the existing first-window fallback. On Linux, equal titles
+do not affect accessibility selection. Screenshot and global input require a
+unique match to the same window in the display backend.
 
 A one-second cleanup deadline produces `CLEANUP_FAILED` and leaves the context
 stopping if native work has not settled. The runtime disables desktop operations;

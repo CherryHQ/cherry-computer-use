@@ -58,7 +58,7 @@ export interface ComputerUseClient {
     input: Wire.AppSessionInput,
     options?: CallOptions
   ): Promise<Wire.StopAppSessionResult>
-  /** List the eligible windows of a Windows app session without activating them. */
+  /** List the eligible windows of an app session without activating them. */
   listWindows(input: Wire.AppSessionInput, options?: CallOptions): Promise<Wire.WindowInfo[]>
   /** Find controls without taking a screenshot or rendering the full tree. */
   query(input: Wire.QueryInput, options?: CallOptions): Promise<QueryResult>

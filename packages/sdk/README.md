@@ -117,12 +117,12 @@ Stopping is irreversible once dispatched, including if the caller cancels the st
 
 ## Targeted queries and task protection (unreleased)
 
-On Windows, `listWindows({ appSessionId })` lists eligible windows without
-activating them. Pass a returned ID to `getAppState({ appSessionId, windowId })`
-to observe that window. The ID belongs to that app session and expires if the
-window is no longer eligible. The subsequent action uses the returned snapshot
-as usual. Check the `windowSelection` capability when using different runtime
-versions or platforms.
+On macOS, Windows, and Linux, `listWindows({ appSessionId })` lists eligible
+windows without activating them. Pass a returned ID to
+`getAppState({ appSessionId, windowId })` to observe that window, and use the
+returned snapshot for actions. Check the `windowSelection` capability with
+older runtimes. On Linux, same-title windows can still be observed and operated
+through accessibility, but screenshot and global input require a unique display match.
 
 `query({ appSessionId, text?, role?, exact?, limit?, maxNodes?, windowId? })` is
 available on macOS. Provide text or role; defaults are 20 matches and 500 visited

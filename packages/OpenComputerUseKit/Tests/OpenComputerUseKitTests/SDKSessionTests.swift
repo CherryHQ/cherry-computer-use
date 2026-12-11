@@ -371,6 +371,12 @@ extension SDKSessionTests {
         XCTAssertThrowsError(try desktop.call("getAppState", params: ["appSessionId": "foreign"], cancellation: SDKCancellation())) { error in
             XCTAssertEqual((error as? SDKDomainError)?.code, "APP_SESSION_NOT_FOUND")
         }
+        XCTAssertThrowsError(try desktop.call("listWindows", params: [:], cancellation: SDKCancellation())) { error in
+            XCTAssertEqual((error as? SDKDomainError)?.code, "INVALID_ARGUMENT")
+        }
+        XCTAssertThrowsError(try desktop.call("listWindows", params: ["appSessionId": "foreign"], cancellation: SDKCancellation())) { error in
+            XCTAssertEqual((error as? SDKDomainError)?.code, "APP_SESSION_NOT_FOUND")
+        }
         XCTAssertThrowsError(try desktop.call("act", params: ["type": "click", "appSessionId": "foreign", "snapshotId": "foreign", "elementId": "button"], cancellation: SDKCancellation())) { error in
             XCTAssertEqual((error as? SDKDomainError)?.code, "APP_SESSION_NOT_FOUND")
             XCTAssertEqual((error as? SDKDomainError)?.effect, "none")
