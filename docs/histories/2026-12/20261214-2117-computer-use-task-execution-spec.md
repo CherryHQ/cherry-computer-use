@@ -99,3 +99,9 @@
 - 基于已合入的 #40 保留 `windowSelection` 和 `listWindows` 的数组响应，另用 `getWindowInventory` 返回完整性和会话信息。Go 运行时在客户端协商扩展后才向普通快照提供共享窗口标识。
 - 保留原有窗口资格检查。补充旧调用、跨客户端失效与协商前后的快照字段回归。SDK 类型检查通过，114 项 SDK 测试通过。Swift 577 项中跳过 19 项，无失败。三个 Go 模块竞态测试、静态检查和四个目标交叉构建通过。
 - 更新[真机测试入口](../../../protocol/fixtures/device-test.mjs)及本地测试包。模拟驱动验证双客户端流程，合入基线后未重跑签名 AppKit 场景，Windows 和 Linux 真实桌面待验收。
+
+## 2026-12-16 14:56 | Windows 独立窗口的控件隔离
+
+- 在 Windows 11 x64 上复现主窗口定位器误点副窗口按钮。UIA 将独立副窗口挂在主窗口下，导致写入回执归属主窗口，其他客户端持有的副窗口快照仍可用。
+- [Windows 运行时](../../../apps/OpenComputerUseWindows/runtime.ps1)按原生根窗口裁剪 UIA 子树，派发前复核控件归属。没有独立句柄的控件沿 UIA 父链查找最近的原生窗口。
+- [七动作回归](../../../protocol/windows-desktop.test.mjs)增加主窗口查询、错窗拒绝和副窗口无副作用断言。修复前误匹配一次，修复后匹配数为零。[双客户端测试](../../../protocol/fixtures/device-test.mjs)验证明确选择副窗口后可正常操作，旧快照失效，关闭副窗口后不会转向主窗口。

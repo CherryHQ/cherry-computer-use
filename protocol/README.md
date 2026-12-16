@@ -180,7 +180,9 @@ macOS, Windows, and Linux. Pass a listed ID to `getAppState({ appSessionId, wind
 macOS uses the existing native window IDs from the bound application. Windows and
 Linux scope IDs to the app session, reject unavailable or foreign window IDs with
 `TARGET_UNAVAILABLE` and effect `none`, and refresh the input snapshot's window
-after an action. Without an ID, Windows retains the discovered window while
+after an action. Windows excludes separate top-level windows nested under their
+owner in the UI Automation tree. Select the owned window's own ID to query or
+operate its controls. Without an ID, Windows retains the discovered window while
 eligible and falls back to another candidate. Linux selects the active or showing
 AT-SPI window, with the existing first-window fallback. On Linux, equal titles
 do not affect accessibility selection. Screenshot and global input require a

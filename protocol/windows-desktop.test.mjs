@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { checkWindowAction } from './fixtures/window-checks.mjs'
-import { ComputerUse } from '../packages/sdk/dist/index.js'
+import { ComputerUse, createLocator } from '../packages/sdk/dist/index.js'
 
 const fixtureName = process.env.COMPUTER_USE_WINDOWS_ACTION_FIXTURE
 
@@ -27,9 +27,19 @@ test('Windows SDK engine handles Chinese targets and all seven actions', {
   const main = windows.find(window => window.title === 'Cherry SDK Actions')
   assert.ok(sibling && main)
   assert.notEqual(sibling.id, main.id)
+  const owner = { appSessionId: session.id, windowId: main.id }
+  const update = createLocator(client, owner, { name: 'Update sibling', action: 'click' })
+  const page = await update.find()
+  assert.deepEqual(page.incomplete, [])
+  assert.equal(page.matchCount, 0, 'The owner window must not expose controls from its owned window')
+  await assert.rejects(update.act({ type: 'click' }), { code: 'TARGET_UNAVAILABLE', effect: 'none' })
+  const ownerView = await client.getAppState({ ...owner, includeScreenshot: false })
+  assert.ok(ownerView.tree.elements.some(element => element.name === 'Editor'))
+  assert.ok(!ownerView.tree.elements.some(element => element.name === 'Sibling editor'))
   const input = { appSessionId: session.id, windowId: sibling.id, includeScreenshot: false }
   const selected = await client.getAppState(input)
   assert.deepEqual(selected.window, sibling)
+  assert.ok(selected.tree.elements.some(element => element.name === 'Sibling ready'))
   const typed = await client.act({
     appSessionId: session.id, snapshotId: selected.id, type: 'typeText', text: 'Sibling text'
   })

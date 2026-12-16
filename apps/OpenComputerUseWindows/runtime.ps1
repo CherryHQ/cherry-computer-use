@@ -486,6 +486,19 @@ function Get-ElementAtScreenPoint([IntPtr]$hwnd, [int]$x, [int]$y) {
     }
 }
 
+# UIA may nest an owned top-level window under its owner. GA_ROOT follows only
+# child HWNDs. A virtual control inherits the nearest native ancestor's window.
+function Test-ElementInWindow($element, [IntPtr]$hwnd) {
+    try {
+        for ($depth = 0; $depth -le 128 -and $null -ne $element; $depth++) {
+            $handle = [IntPtr]$element.Current.NativeWindowHandle
+            if ($handle -ne [IntPtr]::Zero) { return [OCUWin32]::GetAncestor($handle, 2) -eq $hwnd }
+            $element = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($element)
+        }
+    } catch { }
+    return $false
+}
+
 function Get-ElementParent($element) {
     try {
         return [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($element)
@@ -510,7 +523,7 @@ function Send-SemanticClick([IntPtr]$hwnd, [int]$screenX, [int]$screenY, [int]$d
     $node = $element
     for ($level = 0; $level -le $depth -and $null -ne $node; $level++) {
         $processId = [int]$node.Current.ProcessId
-        if ($processId -notin $hostPids) {
+        if ($processId -notin $hostPids -or -not (Test-ElementInWindow $node $hwnd)) {
             break
         }
         if (Invoke-PreferredClick $node) {
@@ -526,6 +539,7 @@ function Get-ScrollableAncestor($element, [int]$depth = 8) {
     for ($level = 0; $level -le $depth -and $null -ne $node; $level++) {
         $pattern = Get-CurrentPatternOrNull $node ([Windows.Automation.ScrollPattern]::Pattern)
         if ($null -ne $pattern) {
+            if ($script:TargetHwnd -and -not (Test-ElementInWindow $node $script:TargetHwnd)) { return $null }
             return $node
         }
         $node = Get-ElementParent $node
@@ -1175,15 +1189,25 @@ function Get-TreeChildren($node, [int]$limit) {
 }
 
 function Get-PrioritizedTree($root, [int]$MaxNodes, [int]$MaxDepth) {
+    $window = if ($script:TargetHwnd) { [IntPtr]$script:TargetHwnd } else { [IntPtr]$root.Current.NativeWindowHandle }
     $queues = @(); $offsets = @(0, 0, 0, 0, 0)
     for ($i = 0; $i -lt 5; $i++) { $queues += ,(New-Object System.Collections.Generic.List[object]) }
     $seen = New-Object System.Collections.Generic.HashSet[string]
     $selected = New-Object System.Collections.Generic.List[object]
     $state = @{ reasons = (New-Object System.Collections.Generic.HashSet[string]); scanned = 0; truncated = $false; limit = [math]::Max(64, [math]::Min($MaxNodes, 2500) * 4) }
     function Enqueue($node, [int]$depth, [string]$path, [bool]$inCollection) {
+        if ($null -eq $node) { return }
+        # Prune foreign HWND subtrees before ranking. Handleless children inherit their parent's scope.
+        if ($depth -gt 0 -and $window -ne [IntPtr]::Zero) {
+            $handle = [IntPtr]$node.Cached.NativeWindowHandle
+            if ($handle -ne [IntPtr]::Zero) {
+                $top = [OCUWin32]::GetAncestor($handle, 2)
+                if ($top -eq [IntPtr]::Zero) { $state.truncated = $true; return }
+                if ($top -ne $window) { return }
+            }
+        }
         if ($depth -gt $MaxDepth -or $state.scanned -ge $state.limit) { $state.truncated = $true; [void]$state.reasons.Add($(if ($depth -gt $MaxDepth) { 'depth' } else { 'nodes' })); return }
         $state.scanned++
-        if ($null -eq $node) { return }
         try { $runtime = (@($node.GetCachedPropertyValue([Windows.Automation.AutomationElement]::RuntimeIdProperty)) -join '.') }
         catch { try { $runtime = (@($node.GetRuntimeId()) -join '.') } catch { $runtime = $path } }
         if ([string]::IsNullOrWhiteSpace($runtime)) { $runtime = $path }
@@ -1471,6 +1495,7 @@ function Find-Element($process, $record) {
     foreach ($element in (Get-AllElements (Get-MainElement $process))) {
         try {
             if (-not (Same-RuntimeId @($element.GetRuntimeId()) @($record.runtimeId))) { continue }
+            if ($script:TargetHwnd -and -not (Test-ElementInWindow $element $script:TargetHwnd)) { continue }
             $current = $element.Current
             if ($current.ControlType.ProgrammaticName -ceq $record.controlType -and
                 ([string]$current.AutomationId) -ceq ([string]$record.automationId) -and
@@ -1599,36 +1624,26 @@ function Find-TextEntryElement($process) {
         if ($null -ne $focused -and $focused.Current.ProcessId -eq $process.Id) {
             $focusedValue = Get-CurrentPatternOrNull $focused ([Windows.Automation.ValuePattern]::Pattern)
             if ($null -ne $focusedValue -and -not $focusedValue.Current.IsReadOnly) {
-                if (-not $script:TargetHwnd) { return $focused }
-                $ancestor = $focused
-                while ($null -ne $ancestor) {
-                    if ($ancestor.Equals($root)) { return $focused }
-                    $ancestor = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ancestor)
-                }
+                if (-not $script:TargetHwnd -or (Test-ElementInWindow $focused $script:TargetHwnd)) { return $focused }
             }
         }
     } catch {
     }
 
+    $fallback = $null
     foreach ($element in (Get-AllElements $root)) {
         $valuePattern = Get-CurrentPatternOrNull $element ([Windows.Automation.ValuePattern]::Pattern)
         if ($null -eq $valuePattern -or $valuePattern.Current.IsReadOnly) {
             continue
         }
+        if ($script:TargetHwnd -and -not (Test-ElementInWindow $element $script:TargetHwnd)) { continue }
         $controlType = Get-ElementControlTypeName $element
         if ($controlType -like "*Edit*" -or $controlType -like "*Document*") {
             return $element
         }
+        if ($null -eq $fallback) { $fallback = $element }
     }
-
-    foreach ($element in (Get-AllElements $root)) {
-        $valuePattern = Get-CurrentPatternOrNull $element ([Windows.Automation.ValuePattern]::Pattern)
-        if ($null -ne $valuePattern -and -not $valuePattern.Current.IsReadOnly) {
-            return $element
-        }
-    }
-
-    return $null
+    return $fallback
 }
 
 function Get-NativeWindowHandle($element) {
@@ -1647,6 +1662,7 @@ function Test-TextWindowHandleCandidate($process, $element) {
     if ($handle -eq [IntPtr]::Zero -or $handle -eq [IntPtr]$process.MainWindowHandle) {
         return $false
     }
+    if ($script:TargetHwnd -and [OCUWin32]::GetAncestor($handle, 2) -ne [IntPtr]$script:TargetHwnd) { return $false }
     $controlType = Get-ElementControlTypeName $element
     $className = Get-ElementString $element "ClassName"
     return (
