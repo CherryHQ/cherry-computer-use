@@ -8,7 +8,12 @@
 
 `npm run changeset:version` 更新 SDK、六个平台包依赖和原生版本；CLI/plugin 版本保持独立。版本 PR 合并后，发布 workflow 调用 [sdk-distribution.yml](../.github/workflows/sdk-distribution.yml)，在六个原生 OS/CPU runner 上安装同一 SDK tarball、自动选择平台包并验证启动/关闭。macOS 正式构建要求签名、公证和安装后验证；PR 只使用 ad-hoc。Intel macOS 显式选择 Xcode 26.2，避免 runner 默认 Swift 6.1 不满足项目的 Swift 6.2 要求。
 
-正式发布的 `darwin-arm64` 任务使用组织的 `mac-studio`。GitHub 按 `[self-hosted, macOS, ARM64, release]` 匹配运行器，任务在检出代码前核对机器名。只有本仓库 `main` 的推送或手动发布可以选择这台机器。PR、直接运行分发工作流和日常 SDK 检查继续使用 GitHub 托管运行器。组织管理员为这个公开仓库授权时，应将其允许使用签名机的工作流限定为 `CherryHQ/cherry-computer-use/.github/workflows/sdk-distribution.yml@refs/heads/main`，避免公开 PR 自行请求签名机。
+正式发布的 `darwin-arm64` 任务使用组织的 `mac-studio`。GitHub 按 `[self-hosted, macOS, ARM64, release]` 匹配运行器，任务在检出代码前核对机器名。本仓库 `main` 的推送和手动运行的 `sdk-check` 也使用这台机器执行 macOS 检查，沿用相同的标签和检出前校验，调试构建仍用 ad hoc 签名。PR、其他分支和直接运行的未签名分发任务继续使用 GitHub 托管运行器。
+
+组织管理员应在运行器组中仅允许以下两个工作流使用签名机，避免公开 PR 自行请求签名机。若此前仅授权了发布工作流，需补充第二项，否则主分支的 macOS 检查可能一直排队。
+
+- `CherryHQ/cherry-computer-use/.github/workflows/sdk-distribution.yml@refs/heads/main`
+- `CherryHQ/cherry-computer-use/.github/workflows/sdk-check.yml@refs/heads/main`
 
 全部平台通过后，先发布六个平台包，再发布 SDK。发布门禁检查产物完整性、源码提交、同一 SDK 哈希、实际安装验证记录和 macOS 签名标记。CLI 保持 private；不再允许只构建 JS 就发布 SDK。SDK 0.1.0 缺少平台分发，本次 patch changeset 修复这一问题。流程、重试边界和 secrets 见 [发布指南](releases/RELEASE_GUIDE.md)。
 
