@@ -475,15 +475,19 @@ func (d *linuxDesktop) ActWithDelivery(ctx context.Context, sdkTarget sdkruntime
 		if err := requireWindowInput(d.pointerInput(ctx)); err != nil {
 			return "", err
 		}
-		from, err := d.windowPoint(ctx, target, *action.From)
+		window, err := d.engine.WindowRect(ctx, target)
+		if err != nil {
+			return "", sdkError(err)
+		}
+		from, err := pointInWindow(window, *action.From)
 		if err != nil {
 			return "", err
 		}
-		to, err := d.windowPoint(ctx, target, *action.To)
+		to, err := pointInWindow(window, *action.To)
 		if err != nil {
 			return "", err
 		}
-		return "global", sdkError(d.engine.DragObserved(ctx, target, native, from, to))
+		return "global", sdkError(d.engine.DragObserved(ctx, target, native, window, from, to))
 	default:
 		return "", sdkruntime.Error("UNSUPPORTED_CAPABILITY", "Unknown action")
 	}
@@ -508,6 +512,10 @@ func (d *linuxDesktop) windowPoint(ctx context.Context, target desktop.GlobalTar
 	if err != nil {
 		return desktop.Point{}, sdkError(err)
 	}
+	return pointInWindow(window, point)
+}
+
+func pointInWindow(window desktop.Rect, point sdkruntime.Point) (desktop.Point, error) {
 	if !insideWindowAxis(window.X, window.Width, point.X) || !insideWindowAxis(window.Y, window.Height, point.Y) {
 		return desktop.Point{}, sdkruntime.Error("INVALID_ARGUMENT", "Point is outside the observed window")
 	}

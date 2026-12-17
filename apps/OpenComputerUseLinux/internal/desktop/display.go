@@ -415,27 +415,75 @@ func spansSlider(node Node, from, to Point) bool {
 	return inside(from) && inside(to)
 }
 
+// Wayland applications can report a local origin and include client-side shadows.
+// Only translate from a frame that exactly matches the captured content.
+func sliderFrame(obs Observation, index int, window Rect) (Ref, *Rect) {
+	matches := func(r *Rect) bool { return r != nil && r.Width == window.Width && r.Height == window.Height }
+	if matches(obs.Window.Extents) {
+		return obs.Window.Ref, obs.Window.Extents
+	}
+	for index >= 0 && index < len(obs.Nodes) {
+		n := obs.Nodes[index]
+		if n.Role == "document web" && matches(n.Extents) {
+			return n.Ref, n.Extents
+		}
+		if n.Parent >= index {
+			break
+		}
+		index = n.Parent
+	}
+	return Ref{}, nil
+}
+
+func sliderPoint(p Point, window, frame Rect) Point {
+	return Point{X: p.X - window.X + frame.X, Y: p.Y - window.Y + frame.Y}
+}
+
 // DragObserved shortens motion only for a unique slider still covering both points.
-func (e *Engine) DragObserved(ctx context.Context, target GlobalTarget, obs Observation, from, to Point) error {
+func (e *Engine) DragObserved(ctx context.Context, target GlobalTarget, obs Observation, window Rect, from, to Point) error {
 	var candidate *Node
-	for i := range obs.Nodes {
-		if spansSlider(obs.Nodes[i], from, to) {
+	var frameRef Ref
+	var frame *Rect
+	start, end := from, to
+	for i, n := range obs.Nodes {
+		if n.Role != "slider" {
+			continue
+		}
+		a, b := from, to
+		var ref Ref
+		var r *Rect
+		if e.Wayland() {
+			ref, r = sliderFrame(obs, i, window)
+			if r == nil {
+				continue
+			}
+			a, b = sliderPoint(from, window, *r), sliderPoint(to, window, *r)
+		}
+		if spansSlider(n, a, b) {
 			if candidate != nil {
 				return e.Drag(ctx, target, from, to)
 			}
 			candidate = &obs.Nodes[i]
+			frameRef, frame, start, end = ref, r, a, b
 		}
 	}
-	if candidate != nil {
-		current, err := e.Revalidate(ctx, obs.Window, *candidate)
-		if err != nil {
-			return err
-		}
-		if !spansSlider(current, from, to) {
-			return fail("STALE_SNAPSHOT", "Slider moved since observation")
+	if candidate == nil {
+		return e.Drag(ctx, target, from, to)
+	}
+	current, err := e.Revalidate(ctx, obs.Window, *candidate)
+	if err != nil {
+		return err
+	}
+	if frame != nil {
+		live := e.extents(ctx, frameRef)
+		if live == nil || *live != *frame {
+			return fail("STALE_SNAPSHOT", "Slider frame changed since observation")
 		}
 	}
-	return e.drag(ctx, target, from, to, candidate != nil)
+	if !spansSlider(current, start, end) {
+		return fail("STALE_SNAPSHOT", "Slider moved since observation")
+	}
+	return e.drag(ctx, target, from, to, true)
 }
 
 func (e *Engine) drag(ctx context.Context, target GlobalTarget, from, to Point, slider bool) error {
