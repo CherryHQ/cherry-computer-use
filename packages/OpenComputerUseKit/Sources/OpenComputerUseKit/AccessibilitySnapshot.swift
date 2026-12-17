@@ -18,6 +18,7 @@ final class ElementRecord {
     let isValueSettable: Bool
     let parentIndex: Int?
     let name: String?
+    let observedTitle: String?
     /// What the snapshot showed at this index, checked before any action on it; nil where no check applies.
     let identity: ElementIdentity?
 
@@ -35,6 +36,7 @@ final class ElementRecord {
         isValueSettable: Bool = false,
         parentIndex: Int? = nil,
         name: String? = nil,
+        observedTitle: String? = nil,
         identity: ElementIdentity? = nil
     ) {
         self.index = index
@@ -50,6 +52,7 @@ final class ElementRecord {
         self.isValueSettable = isValueSettable
         self.parentIndex = parentIndex
         self.name = name
+        self.observedTitle = observedTitle
         self.identity = identity
     }
 }
@@ -202,6 +205,18 @@ public enum SnapshotTextStyle {
     case actionResult
 }
 
+/// Owned by one SDK app session. Never retain an AX element or a failed initialization.
+final class AXInitialization {
+    private(set) var enabled = false
+
+    func prepare(_ enable: () -> Bool) -> Bool {
+        if !enabled { enabled = enable() }
+        return enabled
+    }
+
+    func invalidate() { enabled = false }
+}
+
 enum SnapshotBuilder {
     static func build(
         for app: RunningAppDescriptor,
@@ -212,6 +227,8 @@ enum SnapshotBuilder {
         includeScreenshot: Bool? = nil,
         imageConfig: ImageCaptureConfig? = nil,
         windowID: CGWindowID? = nil,
+        initialization: AXInitialization = AXInitialization(),
+        includeText: Bool = true,
         validateWindow: ((CGWindowID, AXUIElement) throws -> Void)? = nil
     ) throws -> AppSnapshot {
         var observation = observation
@@ -221,19 +238,25 @@ enum SnapshotBuilder {
             return buildFixtureSnapshot(app: app, state: fixtureState, observation: observation)
         }
 
+        let setupStart = TimingLog.now()
         try requireUsableComputerUseSession()
 
-        let permissions = PermissionDiagnostics.current()
-        guard permissions.accessibilityTrusted else {
+        guard PermissionDiagnostics.accessibilityAuthorized else {
             throw ComputerUseError.permissionDenied("Accessibility permission is required. Run `open-computer-use doctor` and grant access to Cherry Computer Use.")
         }
 
         let appElement = AXUIElementCreateApplication(app.pid)
-        let lazyWebAccessibility = observation.includeAX && (enableBestEffortAccessibilityModes(appElement)
+        let reusedInitialization = initialization.enabled
+        let lazyWebAccessibility = observation.includeAX && (initialization.prepare { enableBestEffortAccessibilityModes(appElement) }
             || appHasLazyWebAccessibility(bundleURL: app.runningApplication.bundleURL))
+        TimingLog.log("snapshot.setup", since: setupStart)
+        let windowStart = TimingLog.now()
         let systemWide = AXUIElementCreateSystemWide()
+        let appReads = windowID != nil && observation.includeAX ? AXApplicationRead(appElement) : nil
         var focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
-        var focusedWindow = preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+        var focusedWindow = windowID == nil
+            ? preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+            : nil
         if focusedWindow == nil, windowID == nil,
            recoveryPolicy == .allowActivation,
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: nil) {
@@ -242,7 +265,7 @@ enum SnapshotBuilder {
         }
 
         if let windowID {
-            guard let selected = windowElement(for: windowID, appElement: appElement) else {
+            guard let selected = windowElement(for: windowID, appElement: appElement, appReads: appReads) else {
                 throw ComputerUseError.actionPreconditionFailed("The requested window no longer belongs to this application")
             }
             try validateWindow?(windowID, selected)
@@ -281,9 +304,11 @@ enum SnapshotBuilder {
         }
 
         if windowID == nil { try validateWindow?(windowCapture.windowID, rootWindow) }
-        return buildAccessibilitySnapshot(
+        TimingLog.log("snapshot.window", since: windowStart)
+        let snapshot = buildAccessibilitySnapshot(
             app: app,
             appElement: appElement,
+            appReads: appReads,
             rootElement: rootWindow,
             windowTitle: windowTitle,
             windowCapture: windowCapture,
@@ -292,8 +317,15 @@ enum SnapshotBuilder {
             textLimit: textLimit,
             treeLimits: treeLimits,
             lazyWebAccessibility: lazyWebAccessibility,
+            initialization: initialization,
+            reusedInitialization: reusedInitialization,
+            includeText: includeText,
             observation: observation
         )
+        if observation.includeAX && (snapshot.elements.isEmpty || snapshot.webContentUnavailable) {
+            initialization.invalidate()
+        }
+        return snapshot
     }
 
     private static func resolveCapture(root: AXUIElement, app: RunningAppDescriptor, title: String?, capture: Bool, imageConfig: ImageCaptureConfig?) -> WindowCapture? {
@@ -307,6 +339,7 @@ enum SnapshotBuilder {
     private static func buildAccessibilitySnapshot(
         app: RunningAppDescriptor,
         appElement: AXUIElement,
+        appReads: AXApplicationRead?,
         rootElement: AXUIElement,
         windowTitle: String?,
         windowCapture: WindowCapture,
@@ -315,6 +348,9 @@ enum SnapshotBuilder {
         textLimit: SnapshotTextLimit,
         treeLimits: AccessibilityTreeLimits,
         lazyWebAccessibility: Bool,
+        initialization: AXInitialization,
+        reusedInitialization: Bool,
+        includeText: Bool,
         observation: SnapshotObservationOptions
     ) -> AppSnapshot {
         let windowBounds = windowCapture.bounds
@@ -330,9 +366,10 @@ enum SnapshotBuilder {
                                displayNote: windowDisplayNote(windowBounds: windowBounds, activeDisplayBounds: WindowCaptureGeometry.activeDisplayBounds()),
                                observation: observation)
         }
-        let focusedElement = preferredFocusedElement(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+        let focusStart = TimingLog.now()
+        let focusedElement = preferredFocusedElement(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide, appReads: appReads)
             .flatMap { belongsToWindow($0, window: rootElement) ? $0 : nil }
-        let selectedText = focusedElement.flatMap { copySelectedText($0, textLimit: textLimit) }
+        let selectedText = includeText ? focusedElement.flatMap { copySelectedText($0, textLimit: textLimit) } : nil
         let context = RenderContext(
             windowBounds: windowBounds,
             focusedElement: focusedElement,
@@ -340,12 +377,14 @@ enum SnapshotBuilder {
             treeLimits: treeLimits
         )
 
-        var renderer = TreeRenderer(context: context)
+        TimingLog.log("snapshot.focus", since: focusStart)
+        var renderer = TreeRenderer(context: context, includeText: includeText)
         TimingLog.measure("snapshot.tree_walk") { AXSnapshotReadCache.withSnapshot { renderer.render(rootElement) } }
 
         // Pin the window's visible state (WindowServer occlusion notifications
         // off) so covering it or moving it to another Space later does not hide
         // its content. Only possible while it is currently unoccluded.
+        let visibilityStart = TimingLog.now()
         let pinned = WindowOcclusionKeepAlive.shared.keepVisible(windowID: windowCapture.windowID, bounds: windowBounds)
 
         // Engines that accept AXManualAccessibility build their web tree lazily
@@ -354,27 +393,35 @@ enum SnapshotBuilder {
         var occlusionNote: String?
         if lazyWebAccessibility, !renderer.hasWebArea {
             if pinned {
+                if reusedInitialization {
+                    initialization.invalidate()
+                    _ = initialization.prepare { enableBestEffortAccessibilityModes(appElement) }
+                }
                 for _ in 0..<webAreaRewalkAttempts {
                     Thread.sleep(forTimeInterval: webAreaRewalkInterval)
-                    renderer = TreeRenderer(context: context)
+                    renderer = TreeRenderer(context: context, includeText: includeText)
                     AXSnapshotReadCache.withSnapshot { renderer.render(rootElement) }
                     if renderer.hasWebArea {
                         break
                     }
                 }
+                if !renderer.hasWebArea { initialization.invalidate() }
             } else {
                 occlusionNote = "Note: this window is covered or on another Space, so the app hides its web content and it is not in the tree. Bring the window into view once (covering it afterwards keeps working)."
             }
         }
 
-        if let menuBar = copyElement(appElement, attribute: kAXMenuBarAttribute),
+        TimingLog.log("snapshot.visibility", since: visibilityStart)
+        let menuStart = TimingLog.now()
+        if let menuBar = appReads?.element(kAXMenuBarAttribute) ?? copyElement(appElement, attribute: kAXMenuBarAttribute),
            !CFEqual(menuBar, rootElement)
         {
             AXSnapshotReadCache.withSnapshot { renderer.render(menuBar) }
         }
 
+        TimingLog.log("snapshot.menu", since: menuStart)
         var treeLines = renderer.lines
-        if let occlusionNote {
+        if includeText, let occlusionNote {
             treeLines.append(occlusionNote)
         }
 
@@ -500,14 +547,14 @@ enum SnapshotBuilder {
             && boolValue(of: element, attribute: kAXMinimizedAttribute) != true
     }
 
-    private static func preferredFocusedElement(appElement: AXUIElement, appPID: pid_t, focusedApplication: AXUIElement?, systemWide: AXUIElement) -> AXUIElement? {
+    private static func preferredFocusedElement(appElement: AXUIElement, appPID: pid_t, focusedApplication: AXUIElement?, systemWide: AXUIElement, appReads: AXApplicationRead? = nil) -> AXUIElement? {
         if let focusedApplication, pid(of: focusedApplication) == appPID {
             return copyElement(systemWide, attribute: kAXFocusedUIElementAttribute)
                 ?? copyElement(focusedApplication, attribute: kAXFocusedUIElementAttribute)
                 ?? copyElement(appElement, attribute: kAXFocusedUIElementAttribute)
         }
 
-        return copyElement(appElement, attribute: kAXFocusedUIElementAttribute)
+        return appReads?.element(kAXFocusedUIElementAttribute) ?? copyElement(appElement, attribute: kAXFocusedUIElementAttribute)
     }
 
     static func buildFixtureSnapshot(app: RunningAppDescriptor, state: FixtureAppState,
@@ -590,6 +637,15 @@ private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bo
     return manual == .success
 }
 
+// A single-window lookup can miss minimized windows and windows on another Space.
+func exactWindowInfo(
+    _ id: CGWindowID,
+    lookup: (CGWindowListOption, CGWindowID) -> [[String: Any]]? = { CGWindowListCopyWindowInfo($0, $1) as? [[String: Any]] }
+) -> [[String: Any]] {
+    if let direct = lookup(.optionIncludingWindow, id), !direct.isEmpty { return direct }
+    return lookup(.optionAll, kCGNullWindowID) ?? []
+}
+
 private struct WindowCapture {
     let windowID: CGWindowID
     let layer: Int
@@ -599,12 +655,8 @@ private struct WindowCapture {
 
     /// Exact binding: the window the AX tree was walked from.
     static func resolve(for pid: pid_t, exactWindowID: CGWindowID?, capture: Bool = true, imageConfig: ImageCaptureConfig? = nil) -> WindowCapture? {
-        guard let exactWindowID,
-              let infoList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
-        else {
-            return nil
-        }
-        for info in infoList {
+        guard let exactWindowID else { return nil }
+        for info in exactWindowInfo(exactWindowID) {
             guard
                 let number = info[kCGWindowNumber as String] as? NSNumber, number.uint32Value == exactWindowID,
                 let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
@@ -910,9 +962,9 @@ private struct RenderContext {
 
 // Runs the real renderer against a scoped, injected AX provider. The returned
 // records let semantic fixtures verify the actual numeric action lookup targets.
-func renderAXSemanticFixture(root: AXUIElement, focused: AXUIElement? = nil, limits: AccessibilityTreeLimits = .defaults) -> (lines: [String], records: [Int: ElementRecord]) {
+func renderAXSemanticFixture(root: AXUIElement, focused: AXUIElement? = nil, limits: AccessibilityTreeLimits = .defaults, includeText: Bool = true) -> (lines: [String], records: [Int: ElementRecord]) {
     var renderer = TreeRenderer(context: RenderContext(windowBounds: .zero, focusedElement: focused,
-        textLimit: .max, treeLimits: limits))
+        textLimit: .max, treeLimits: limits), includeText: includeText)
     renderer.render(root)
     return (renderer.lines, renderer.records)
 }
@@ -923,27 +975,48 @@ private struct TraversalElementKey: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
 }
 
+// Chromium can expose a second, detached copy of an open web dropdown beside its web area.
+func mirrorsPopup(_ titles: [String], in records: [Int: ElementRecord], scrollArea: Int) -> Bool {
+    guard !titles.isEmpty else { return false }
+    let options = records.values.filter { $0.role == kAXMenuItemRole as String }
+    let menus = Dictionary(grouping: options, by: \.parentIndex)
+    for (id, items) in menus {
+        guard let id, let menu = records[id], menu.role == kAXMenuRole as String,
+              let parent = menu.parentIndex, let popup = records[parent], popup.role == kAXPopUpButtonRole as String,
+              items.count == titles.count,
+              items.sorted(by: { $0.index < $1.index }).map(\.name) == titles else { continue }
+        var ancestor = popup.parentIndex
+        while let index = ancestor, let node = records[index] {
+            if node.role == "AXWebArea", node.parentIndex == scrollArea { return true }
+            guard let next = node.parentIndex, next < index else { break }
+            ancestor = next
+        }
+    }
+    return false
+}
+
 private struct TreeRenderer {
     let context: RenderContext
     var hasWebArea = false
     var nextIndex = 0
     var lines: [String] = []
     var records: [Int: ElementRecord] = [:]
-    var identifierIndex: [String: String] = [:]
+    let includeText: Bool
     var focusedSummary: String?
     var truncated: Set<String> = []
     private var selected: Set<TraversalElementKey> = []
     private var rendered: Set<TraversalElementKey> = []
     private var plannedChildren: [TraversalElementKey: [AXUIElement]] = [:]
 
-    init(context: RenderContext) {
+    init(context: RenderContext, includeText: Bool) {
+        self.includeText = includeText
         self.context = context
     }
 
     mutating func render(_ root: AXUIElement) {
-        let truncated = plan(root)
-        renderSelected(root)
-        if truncated { lines.append("[Accessibility tree truncated: prioritized visible controls; some nodes were omitted.]") }
+        let truncated = TimingLog.measure("snapshot.plan") { plan(root) }
+        TimingLog.measure("snapshot.render") { renderSelected(root) }
+        if includeText, truncated { lines.append("[Accessibility tree truncated: prioritized visible controls; some nodes were omitted.]") }
     }
 
     // Discover before rendering: a large early list cannot consume the output budget
@@ -989,6 +1062,8 @@ private struct TreeRenderer {
             let key = TraversalElementKey(element: work.node)
             selected.insert(key)
             let role = stringValue(of: work.node, attribute: kAXRoleAttribute)
+            // Menu bar items are always leaves in the projection. Their hidden menus can dwarf the window.
+            if role == kAXMenuBarItemRole as String { continue }
             let collection = work.inCollection || usesRowsAsPrimaryRole(role) || role == "AXScrollArea"
             var viewport = work.viewport
             if role == "AXScrollArea", let frame = resolveLocalFrame(of: work.node, windowBounds: nil), frame.width > 0, frame.height > 0 {
@@ -1030,22 +1105,25 @@ private struct TreeRenderer {
            [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXValueAttribute].contains(where: {
                (stringValue(of: root, attribute: $0)?.count ?? 0) > maximum
            }) { truncated.insert("text") }
-        let baseRoleText = roleDescription(of: root, role: role, subrole: subrole)
         let label = stringValue(of: root, attribute: kAXDescriptionAttribute)
-            .map { sanitizeText($0, textLimit: context.textLimit) }
-        let help = stringValue(of: root, attribute: kAXHelpAttribute)
             .map { sanitizeText($0, textLimit: context.textLimit) }
         let value = sanitizedValue(of: root, textLimit: context.textLimit)
         let axIdentifier = displayIdentifier(stringValue(of: root, attribute: kAXIdentifierAttribute))
-        let traits = summarizeTraits(of: root)
         let actions = copyActions(root) ?? []
         let exposesPrimaryClickAction = hasPrimaryClickAction(actions)
         let prettyActions = meaningfulActions(actions, role: role)
-        let placeholder = placeholderValue(of: root, textLimit: context.textLimit)
         let webAreaDepth = webAreaDepth(role: role, ancestors: ancestors)
         let localFrame = resolveLocalFrame(of: root, windowBounds: context.windowBounds)
         let rowTexts = role == kAXRowRole as String ? flattenedRowTexts(of: root, textLimit: context.textLimit) : []
         let childElements = children(of: root)
+        if role == kAXMenuRole as String, let parent, records[parent]?.role == kAXScrollAreaRole as String {
+            let titles = childElements.compactMap { child -> String? in
+                guard stringValue(of: child, attribute: kAXRoleAttribute) == kAXMenuItemRole as String,
+                      copyActions(child)?.contains("AXPick") == true else { return nil }
+                return stringValue(of: child, attribute: kAXTitleAttribute)
+            }
+            if titles.count == childElements.count, mirrorsPopup(titles, in: records, scrollArea: parent) { return }
+        }
         let hasActionableLinkDescendant =
             (role == kAXGroupRole as String || role == kAXUnknownRole as String)
             && exposesPrimaryClickAction
@@ -1088,26 +1166,11 @@ private struct TreeRenderer {
         )
         let linkText = role == "AXLink" ? markdownLinkText(for: root, title: title, label: label, value: value, textLimit: context.textLimit) : nil
         let displayTitle = linkText ?? title
-        let inlineRowSummary = outlineRowSummary(for: root, role: role, selectedChildren: childElements)
-        let hidesChildren = shouldSuppressChildren(
-            role: role,
-            title: displayTitle,
-            label: label,
-            help: help,
-            value: value,
-            identifier: axIdentifier,
-            traits: traits,
-            actions: prettyActions,
-            children: childElements,
-            genericTextSummary: genericTextSummary
-        )
-        let roleText = displayRoleText(
-            baseRoleText: baseRoleText,
-            role: role,
-            title: displayTitle,
-            label: label,
-            suppressChildren: hidesChildren
-        )
+        let needsTraits = includeText || role == "AXGroup" || role == "AXUnknown"
+        let traits = needsTraits ? summarizeTraits(of: root) : []
+        let hidesChildren = role == kAXMenuBarItemRole as String
+            || (role == "AXLink" && displayTitle?.hasPrefix("[") == true)
+            || genericTextSummary != nil
 
         if shouldElideNode(
             role: role,
@@ -1130,49 +1193,67 @@ private struct TreeRenderer {
 
         nextIndex += 1
 
-        let traitsSegment = traits.isEmpty ? "" : " (\(traits.joined(separator: ", ")))"
-        let titleSegment = displayTitle.map { " \($0)" } ?? ""
-        let rowSummary = inlineRowSummary ?? (rendersSummaryAsChildren ? nil : genericTextSummary)
-        let rowSummarySegment = rowSummary.map { " \($0)" } ?? ""
-        let labelSegment = formattedLabelSegment(label, title: displayTitle, linkText: linkText, textLimit: context.textLimit)
-        let helpSegment = {
-            guard let help else {
-                return ""
-            }
-            if help == displayTitle || help == label {
-                return ""
-            }
-            return " Help: \(help)"
-        }()
-        let urlSegment = formattedURLSegment(for: root, title: displayTitle, label: label, textLimit: context.textLimit)
-        let identifierSegment = displayIdentifierSegment(for: root, role: role, identifier: axIdentifier, title: displayTitle)
-        let rawValueSegment = formattedValueSegment(for: root, roleText: roleText, title: displayTitle, value: value)
-        let valueSegment = formattedValueSegmentWithSeparator(
-            rawValueSegment,
-            precedingSegments: [labelSegment, helpSegment, urlSegment, identifierSegment]
-        )
-        let placeholderSegment = formattedPlaceholderSegment(
-            placeholder,
-            title: displayTitle,
-            label: label,
-            value: value,
-            precedingSegments: [labelSegment, helpSegment, urlSegment, identifierSegment, valueSegment]
-        )
-        let frameSegment = rendersCompactGenericActionTarget
-            ? localFrame.map { " Frame: \($0.renderedLocalFrame)" } ?? ""
-            : ""
-        let actionsPrefix = shouldCommaSeparateActions(
-            title: displayTitle,
-            inlineRowSummary: inlineRowSummary,
-            genericTextSummary: genericTextSummary,
-            segments: [labelSegment, helpSegment, urlSegment, identifierSegment, valueSegment, placeholderSegment]
-        ) ? ", Secondary Actions: " : " Secondary Actions: "
-        let actionsSegment = prettyActions.isEmpty ? "" : "\(actionsPrefix)\(prettyActions.joined(separator: ", "))"
-        let renderedRoleText = rendersCompactGenericActionTarget ? "button" : roleText
-        let linePrefix = renderedRoleText.isEmpty ? "\(index)" : "\(index) \(renderedRoleText)"
+        if includeText {
+            let baseRoleText = roleDescription(of: root, role: role, subrole: subrole)
+            let placeholder = placeholderValue(of: root, textLimit: context.textLimit)
+            let help = stringValue(of: root, attribute: kAXHelpAttribute)
+                .map { sanitizeText($0, textLimit: context.textLimit) }
+            let inlineRowSummary = outlineRowSummary(for: root, role: role, selectedChildren: childElements)
+            let roleText = displayRoleText(
+                baseRoleText: baseRoleText,
+                role: role,
+                title: displayTitle,
+                label: label,
+                suppressChildren: hidesChildren
+            )
 
-        let lineBody = "\(linePrefix)\(traitsSegment)\(titleSegment)\(rowSummarySegment)\(labelSegment)\(helpSegment)\(urlSegment)\(identifierSegment)\(valueSegment)\(placeholderSegment)\(frameSegment)"
-        lines.append("\(String(repeating: "\t", count: depth))\(lineBody)\(actionsSegment)")
+            let traitsSegment = traits.isEmpty ? "" : " (\(traits.joined(separator: ", ")))"
+            let titleSegment = displayTitle.map { " \($0)" } ?? ""
+            let rowSummary = inlineRowSummary ?? (rendersSummaryAsChildren ? nil : genericTextSummary)
+            let rowSummarySegment = rowSummary.map { " \($0)" } ?? ""
+            let labelSegment = formattedLabelSegment(label, title: displayTitle, linkText: linkText, textLimit: context.textLimit)
+            let helpSegment = {
+                guard let help else {
+                    return ""
+                }
+                if help == displayTitle || help == label {
+                    return ""
+                }
+                return " Help: \(help)"
+            }()
+            let urlSegment = formattedURLSegment(for: root, title: displayTitle, label: label, textLimit: context.textLimit)
+            let identifierSegment = displayIdentifierSegment(for: root, role: role, identifier: axIdentifier, title: displayTitle)
+            let rawValueSegment = formattedValueSegment(for: root, roleText: roleText, title: displayTitle, value: value)
+            let valueSegment = formattedValueSegmentWithSeparator(
+                rawValueSegment,
+                precedingSegments: [labelSegment, helpSegment, urlSegment, identifierSegment]
+            )
+            let placeholderSegment = formattedPlaceholderSegment(
+                placeholder,
+                title: displayTitle,
+                label: label,
+                value: value,
+                precedingSegments: [labelSegment, helpSegment, urlSegment, identifierSegment, valueSegment]
+            )
+            let frameSegment = rendersCompactGenericActionTarget
+                ? localFrame.map { " Frame: \($0.renderedLocalFrame)" } ?? ""
+                : ""
+            let actionsPrefix = shouldCommaSeparateActions(
+                title: displayTitle,
+                inlineRowSummary: inlineRowSummary,
+                genericTextSummary: genericTextSummary,
+                segments: [labelSegment, helpSegment, urlSegment, identifierSegment, valueSegment, placeholderSegment]
+            ) ? ", Secondary Actions: " : " Secondary Actions: "
+            let actionsSegment = prettyActions.isEmpty ? "" : "\(actionsPrefix)\(prettyActions.joined(separator: ", "))"
+            let renderedRoleText = rendersCompactGenericActionTarget ? "button" : roleText
+            let linePrefix = renderedRoleText.isEmpty ? "\(index)" : "\(index) \(renderedRoleText)"
+
+            let lineBody = "\(linePrefix)\(traitsSegment)\(titleSegment)\(rowSummarySegment)\(labelSegment)\(helpSegment)\(urlSegment)\(identifierSegment)\(valueSegment)\(placeholderSegment)\(frameSegment)"
+            lines.append("\(String(repeating: "\t", count: depth))\(lineBody)\(actionsSegment)")
+            if let focusedElement = context.focusedElement, CFEqual(focusedElement, root) {
+                focusedSummary = lineBody
+            }
+        }
 
         let record = ElementRecord(
             index: index,
@@ -1184,9 +1265,11 @@ private struct TreeRenderer {
             value: value,
             rawActions: actions,
             prettyActions: prettyActions,
-            isValueSettable: traits.contains("settable"),
+            isValueSettable: needsTraits ? traits.contains("settable")
+                : ElementRecord.valueEditRoles.contains(role) && isSettable(of: root, attribute: kAXValueAttribute),
             parentIndex: parent,
-            name: displayTitle ?? label,
+            name: displayTitle ?? label ?? (role == kAXMenuItemRole as String ? value : nil),
+            observedTitle: attributeValue(of: root, attribute: kAXTitleAttribute) as? String ?? "",
             identity: ElementIdentity(
                 role: stringValue(of: root, attribute: kAXRoleAttribute), subrole: subrole,
                 title: stringValue(of: root, attribute: kAXTitleAttribute),
@@ -1197,18 +1280,8 @@ private struct TreeRenderer {
         )
         records[index] = record
 
-        if let axIdentifier, let localFrame {
-            identifierIndex[axIdentifier] = "\(axIdentifier) -> \(index) @ \(localFrame.renderedLocalFrame)"
-        }
-
-        if let focusedElement = context.focusedElement, CFEqual(focusedElement, root) {
-            focusedSummary = lineBody
-        }
-
         if role == kAXRowRole as String, boolValue(of: root, attribute: kAXSelectedAttribute) != true {
-            for text in Array(rowTexts.dropFirst()) {
-                lines.append(text)
-            }
+            if includeText { lines.append(contentsOf: rowTexts.dropFirst()) }
             return
         }
 
@@ -1237,7 +1310,7 @@ private struct TreeRenderer {
 
         let index = nextIndex
         nextIndex += 1
-        lines.append("\(String(repeating: "\t", count: depth))\(index) text \(text)")
+        if includeText { lines.append("\(String(repeating: "\t", count: depth))\(index) text \(text)") }
 
         records[index] = ElementRecord(
             index: index,
@@ -1390,20 +1463,15 @@ private func summarizeTraits(of element: AXUIElement) -> [String] {
 
     if isSettable(of: element, attribute: kAXValueAttribute) {
         values.append("settable")
-    }
-
-    if let valueType = valueTypeTrait(of: element) {
-        values.append(valueType)
+        if let valueType = valueTypeTrait(of: element) {
+            values.append(valueType)
+        }
     }
 
     return values
 }
 
 private func valueTypeTrait(of element: AXUIElement) -> String? {
-    guard isSettable(of: element, attribute: kAXValueAttribute) else {
-        return nil
-    }
-
     guard let value = attributeValue(of: element, attribute: kAXValueAttribute) else {
         return nil
     }
@@ -1452,11 +1520,11 @@ func isSecureTextField(subrole: String?) -> Bool {
 }
 
 private func attributeValue(of element: AXUIElement, attribute: String) -> CFTypeRef? {
+    if let cache = AXSnapshotReadCache.current { return cache.value(element, attribute) }
     if (attribute == kAXValueAttribute as String || attribute == kAXSelectedTextAttribute as String),
        isSecureTextField(subrole: attributeValue(of: element, attribute: kAXSubroleAttribute) as? String) {
         return nil
     }
-    if let cache = AXSnapshotReadCache.current { return cache.value(element, attribute) }
     var value: CFTypeRef?
     let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
     guard error == .success else {
@@ -1927,29 +1995,6 @@ func shouldRenderCompactGenericActionTarget(
     }
 
     return true
-}
-
-private func shouldSuppressChildren(
-    role: String,
-    title: String?,
-    label: String?,
-    help: String?,
-    value: String?,
-    identifier: String?,
-    traits: [String],
-    actions: [String],
-    children: [AXUIElement],
-    genericTextSummary: String?
-) -> Bool {
-    if role == kAXMenuBarItemRole as String {
-        return true
-    }
-
-    if role == "AXLink", title?.hasPrefix("[") == true {
-        return true
-    }
-
-    return genericTextSummary != nil
 }
 
 private func summarizedGenericText(
@@ -2505,7 +2550,7 @@ extension SnapshotBuilder {
             throw ComputerUseError.message("targeted lookup is not supported for fixture apps")
         }
 
-        guard PermissionDiagnostics.current().accessibilityTrusted else {
+        guard PermissionDiagnostics.accessibilityAuthorized else {
             throw ComputerUseError.permissionDenied("Accessibility permission is required. Run `open-computer-use doctor` and grant access to Open Computer Use.")
         }
 
@@ -2575,6 +2620,35 @@ extension SnapshotBuilder {
         return (freshContext, fresh)
     }
 
+    // Coordinate-only observations omit the tree. Hit-test just the starting point in the bound app.
+    static func dragAncestor(_ role: String, from start: CGPoint, to end: CGPoint, in snapshot: AppSnapshot) -> (AXUIElement, CGRect)? {
+        guard let window = snapshot.windowElement else { return nil }
+        let app = AXUIElementCreateApplication(snapshot.app.pid)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(start.x), Float(start.y), &hit) == .success,
+              var node = hit else { return nil }
+        for _ in 0..<32 {
+            if stringValue(of: node, attribute: kAXRoleAttribute) == role {
+                guard let frame = resolveLocalFrame(of: node, windowBounds: nil), frame.contains(start), frame.contains(end),
+                      belongsToWindow(node, window: window) else { return nil }
+                return (node, frame)
+            }
+            guard !CFEqual(node, window), let parent = copyElement(node, attribute: kAXParentAttribute),
+                  !CFEqual(node, parent) else { break }
+            node = parent
+        }
+        return nil
+    }
+
+    static func pageDrag(in snapshot: AppSnapshot, from start: CGPoint, to end: CGPoint) -> WebCDPInput.PageDrag? {
+        let app = AXUIElementCreateApplication(snapshot.app.pid)
+        guard let windows = copyArray(app, attribute: kAXWindowsAttribute), windows.count == 1,
+              let window = snapshot.windowElement, CFEqual(window, windows[0]),
+              let (area, frame) = dragAncestor("AXWebArea", from: start, to: end, in: snapshot),
+              let url = urlValue(of: area, attribute: kAXURLAttribute, textLimit: .max) else { return nil }
+        return WebCDPInput.PageDrag(pid: snapshot.app.pid, url: url, frame: frame, from: start, to: end)
+    }
+
     static func belongsToWindow(_ element: AXUIElement, window: AXUIElement) -> Bool {
         if CFEqual(element, window) { return true }
         // AppKit sheet controls can report the enclosing document as AXWindow.
@@ -2599,11 +2673,11 @@ extension SnapshotBuilder {
         return id
     }
 
-    static func windowElement(for windowID: CGWindowID, appElement: AXUIElement) -> AXUIElement? {
+    static func windowElement(for windowID: CGWindowID, appElement: AXUIElement, appReads: AXApplicationRead? = nil) -> AXUIElement? {
         let isWindow = { SkyLightSPI.shared.windowID(for: $0) == windowID }
-        let windows = copyArray(appElement, attribute: kAXWindowsAttribute) ?? []
+        let windows = appReads?.windows ?? copyArray(appElement, attribute: kAXWindowsAttribute) ?? []
         if let window = windows.first(where: isWindow) { return window }
-        if let focused = copyElement(appElement, attribute: kAXFocusedWindowAttribute), isWindow(focused) { return focused }
+        if let focused = appReads?.element(kAXFocusedWindowAttribute) ?? copyElement(appElement, attribute: kAXFocusedWindowAttribute), isWindow(focused) { return focused }
         // An attached open/save sheet may not be AXFocusedWindow when another
         // document is key. Search only the explicit sheet relationship.
         return windows.flatMap { window in

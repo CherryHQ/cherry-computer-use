@@ -69,7 +69,8 @@ final class WindowOcclusionKeepAlive: @unchecked Sendable {
     func keepVisible(
         windowID: CGWindowID,
         bounds: CGRect,
-        spi: any WindowOcclusionControlling = SkyLightSPI.shared
+        spi: any WindowOcclusionControlling = SkyLightSPI.shared,
+        covering: (CGWindowID) -> [CGRect] = coveringWindowBounds(above:)
     ) -> Bool {
         guard spi.occlusionCapability.isAvailable else {
             return false
@@ -83,7 +84,7 @@ final class WindowOcclusionKeepAlive: @unchecked Sendable {
         if frozenWindowPreviousStates[windowID] != nil {
             return true
         }
-        guard windowLooksUnoccluded(bounds: bounds, coveringBounds: coveringWindowBounds(above: windowID)) else {
+        guard windowLooksUnoccluded(bounds: bounds, coveringBounds: covering(windowID)) else {
             return false
         }
         do {

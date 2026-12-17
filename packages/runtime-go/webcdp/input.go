@@ -12,8 +12,9 @@ import (
 
 // Session is one DevTools connection to a page target.
 type Session struct {
-	conn   *wsConn
-	nextID atomic.Int64
+	conn     *wsConn
+	nextID   atomic.Int64
+	dragData json.RawMessage
 }
 
 // Dial opens a DevTools session for a page target.
@@ -32,6 +33,9 @@ func (s *Session) Close() error { return s.conn.Close() }
 func (s *Session) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if params == nil {
 		params = map[string]any{}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	id := s.nextID.Add(1)
 	payload, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
@@ -57,6 +61,8 @@ func (s *Session) Call(ctx context.Context, method string, params any) (json.Raw
 			return nil, err
 		}
 		var response struct {
+			Method string
+			Params json.RawMessage
 			ID     int64           `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  *struct {
@@ -64,6 +70,13 @@ func (s *Session) Call(ctx context.Context, method string, params any) (json.Raw
 			} `json:"error"`
 		}
 		if json.Unmarshal(message, &response) != nil {
+			continue
+		}
+		if response.Method == "Input.dragIntercepted" {
+			var p struct{ Data json.RawMessage }
+			if json.Unmarshal(response.Params, &p) == nil {
+				s.dragData = p.Data
+			}
 			continue
 		}
 		if response.ID != id {

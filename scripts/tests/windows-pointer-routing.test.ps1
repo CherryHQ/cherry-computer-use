@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($RuntimePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-$names = @('Initialize-PhysicalCoordinates', 'Assert-InputWindowBounds', 'Send-MouseClick', 'Send-Drag', 'Send-Scroll', 'ConvertTo-LParam', 'ConvertTo-WheelWParam')
+$names = @('Initialize-PhysicalCoordinates', 'Assert-InputWindowBounds', 'Send-MouseClick', 'Test-SliderDrag', 'Send-Drag', 'Send-Scroll', 'ConvertTo-LParam', 'ConvertTo-WheelWParam')
 foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names }, $true)) { Invoke-Expression $function.Extent.Text }
 # Execute the production C# hit-test and normalization against a small Win32 model.
 $source = Get-Content -LiteralPath $RuntimePath -Raw

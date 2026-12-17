@@ -101,7 +101,9 @@ public final class SDKTransport: @unchecked Sendable {
 
     public func write(_ message: SDKMessage) throws {
         try writer.withLock {
-            let body = try JSONSerialization.data(withJSONObject: message.value, options: [.sortedKeys])
+            let body = try TimingLog.measure("sdk.serialize") {
+                try JSONSerialization.data(withJSONObject: message.value, options: [.sortedKeys])
+            }
             var frame = Data("Content-Length: \(body.count)\r\n\r\n".utf8)
             frame.append(body)
             let deadline = ProcessInfo.processInfo.systemUptime + 1

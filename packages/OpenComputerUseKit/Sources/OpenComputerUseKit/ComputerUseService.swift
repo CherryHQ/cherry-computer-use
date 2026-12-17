@@ -724,14 +724,10 @@ public final class ComputerUseService {
 
     public init() {}
 
-    /// An action's result reads the window back, so the app gets a beat to redraw
-    /// first. Without read-back nothing is read, so there is no wait.
-    private func pauseBeforeReadBack(_ interval: TimeInterval) {
-        guard actionReadBack else {
-            return
-        }
-
-        Thread.sleep(forTimeInterval: interval)
+    // AX dispatch can finish before redraw. Only callers returning a snapshot need this pause.
+    private func pauseBeforeReadBack(after delivery: InputDelivery) {
+        guard delivery == .accessibility, actionReadBack else { return }
+        Thread.sleep(forTimeInterval: AXRedrawObserver.maximumWait)
     }
 
     /// The result an action returns: the after-action snapshot, or a short status
@@ -772,7 +768,8 @@ public final class ComputerUseService {
         clickMethod: ClickMethod = .auto
     ) throws -> ToolCallResult {
         try validateClickArguments(clickMethod: clickMethod, elementIndex: elementIndex, mouseButton: mouseButton, clickCount: clickCount)
-        try performClick(on: try snapshotForAction(app: query, elementIndex: elementIndex), elementIndex: elementIndex, x: x, y: y, clickCount: clickCount, mouseButton: mouseButton, clickMethod: clickMethod)
+        let delivery = try performClick(on: try snapshotForAction(app: query, elementIndex: elementIndex), elementIndex: elementIndex, x: x, y: y, clickCount: clickCount, mouseButton: mouseButton, clickMethod: clickMethod)
+        pauseBeforeReadBack(after: delivery)
         let result = try actionResult(for: query, recoveryPolicy: clickActionSnapshotRecoveryPolicy(for: clickMethod))
         guard let note = pendingClickDeliveryNote else { return result }
         pendingClickDeliveryNote = nil
@@ -976,11 +973,13 @@ public final class ComputerUseService {
     }
 
     public func performSecondaryAction(app query: String, elementIndex: String, action: String) throws -> ToolCallResult {
-        try performSecondaryAction(on: try snapshotForAction(app: query, elementIndex: elementIndex), elementIndex: elementIndex, action: action)
+        let snapshot = try snapshotForAction(app: query, elementIndex: elementIndex)
+        let delivery = try performSecondaryAction(on: snapshot, elementIndex: elementIndex, action: action)
+        pauseBeforeReadBack(after: delivery)
         return try actionResult(for: query)
     }
 
-    func performSecondaryAction(on snapshot: AppSnapshot, elementIndex: String, action: String) throws {
+    func performSecondaryAction(on snapshot: AppSnapshot, elementIndex: String, action: String) throws -> InputDelivery {
         let record = try lookupElement(snapshot: snapshot, index: elementIndex)
 
         if snapshot.mode == .fixture {
@@ -988,7 +987,7 @@ public final class ComputerUseService {
                 throw ComputerUseError.message(invalidSecondaryActionMessage(action: action, record: record))
             }
 
-            return
+            return .fixture
         }
 
         guard let rawAction = matchingAction(requested: action, record: record) else {
@@ -1000,13 +999,11 @@ public final class ComputerUseService {
         }
         try refuseDisabledControl(record, elementIndex: elementIndex)
 
-        try requireUsableComputerUseSession()
-        let result = AXUIElementPerformAction(element, rawAction as CFString)
+        let result = try sendAXAction(rawAction, to: element)
         guard result == .success else {
             throw ComputerUseError.message("AXUIElementPerformAction failed with \(result.rawValue)")
         }
-
-        Thread.sleep(forTimeInterval: 0.15)
+        return .accessibility
     }
 
     public func scroll(app query: String, direction: String, elementIndex: String, pages: Double) throws -> ToolCallResult {
@@ -1644,7 +1641,6 @@ public final class ComputerUseService {
         guard try clickAttributeWasSet(result, attribute: kAXSelectedChildrenAttribute) else {
             return false
         }
-        pauseBeforeReadBack(0.15)
         return true
     }
 
@@ -1769,7 +1765,6 @@ public final class ComputerUseService {
         if preferContainingWebRowAXClick,
            try performContainingWebRowClick(for: record, snapshot: snapshot, button: button, clickCount: clickCount)
         {
-            pauseBeforeReadBack(0.15)
             return true
         }
 
@@ -1781,14 +1776,12 @@ public final class ComputerUseService {
         if !preferContainingWebRowAXClick && !windowIndexClick {
             if try performPreferredClick(on: record, button: button, clickCount: clickCount) {
                 debugClickDecision("handled by preferred target \(clickDebugDescription(record))")
-                pauseBeforeReadBack(0.15)
                 return true
             }
 
             for candidate in descendantClickCandidates(for: record, snapshot: snapshot) where isAtTarget(candidate) {
                 if try performPreferredClick(on: candidate, button: button, clickCount: clickCount) {
                     debugClickDecision("handled by descendant \(clickDebugDescription(candidate))")
-                    pauseBeforeReadBack(0.15)
                     return true
                 }
             }
@@ -1803,7 +1796,6 @@ public final class ComputerUseService {
                        try performPreferredClick(on: hitRecord, button: button, clickCount: clickCount)
                     {
                         debugClickDecision("handled by hit record \(clickDebugDescription(hitRecord))")
-                        pauseBeforeReadBack(0.15)
                         return true
                     }
 
@@ -1818,7 +1810,6 @@ public final class ComputerUseService {
                         ) where isAtTarget(candidate) {
                             if try performPreferredClick(on: candidate, button: button, clickCount: clickCount) {
                                 debugClickDecision("handled by hit descendant \(clickDebugDescription(candidate))")
-                                pauseBeforeReadBack(0.15)
                                 return true
                             }
                         }
@@ -1839,7 +1830,6 @@ public final class ComputerUseService {
 
         if try activateClickTarget(element: element, availableActions: record.rawActions) {
             debugClickDecision("handled by activation fallback \(clickDebugDescription(record))")
-            pauseBeforeReadBack(0.15)
             return true
         }
 
@@ -1852,9 +1842,15 @@ public final class ComputerUseService {
         }
 
         return try performClickActionSequence(action: action, repeatCount: repeatCount, send: {
-            try requireUsableComputerUseSession()
-            return AXUIElementPerformAction(element, action as CFString)
+            try sendAXAction(action, to: element)
         })
+    }
+
+    private func sendAXAction(_ action: String, to element: AXUIElement) throws -> AXError {
+        try requireUsableComputerUseSession()
+        // A query or window check can leave a 50 ms read timeout on this reference. AXPress often takes longer.
+        AXUIElementSetMessagingTimeout(element, 0)
+        return AXUIElementPerformAction(element, action as CFString)
     }
 
     /// 点击文本输入框的语义是把键盘焦点放进去。SwiftUI 的搜索框（Contacts 实测）没有 AXPress，
@@ -2472,7 +2468,7 @@ public final class ComputerUseService {
         clickActionPoints(for: record, snapshot: snapshot).first ?? localCenter(for: record)
     }
 
-    private func screenshotToGlobalPoint(snapshot: AppSnapshot, x: Double, y: Double) throws -> CGPoint {
+    func screenshotToGlobalPoint(snapshot: AppSnapshot, x: Double, y: Double) throws -> CGPoint {
         try windowPointToGlobalPoint(
             snapshot: snapshot,
             point: try screenshotPixelToWindowPointInSnapshot(
@@ -2673,7 +2669,10 @@ public final class ComputerUseService {
             try InputSimulation.prepareAppForGlobalPointerInput(snapshot.app)
             try InputSimulation.dragGlobally(from: eventStart, to: eventEnd)
         case .appPost:
-            try InputSimulation.dragTargeted(from: eventStart, to: eventEnd, pid: snapshot.app.pid)
+            let window = snapshot.targetWindowID.flatMap { id in snapshot.windowBounds.map { (id, $0) } }
+            // Some sliders stop tracking after the first background movement. Keep both points on the same track.
+            let direct = SnapshotBuilder.dragAncestor(kAXSliderRole as String, from: start, to: end, in: snapshot) != nil
+            try InputSimulation.dragTargeted(from: eventStart, to: eventEnd, pid: snapshot.app.pid, window: window, direct: direct)
         }
 
         return path

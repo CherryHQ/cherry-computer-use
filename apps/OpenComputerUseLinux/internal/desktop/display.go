@@ -403,8 +403,92 @@ func (e *Engine) PointerClick(ctx context.Context, target GlobalTarget, point Po
 }
 
 func (e *Engine) Drag(ctx context.Context, target GlobalTarget, from, to Point) error {
+	return e.drag(ctx, target, from, to, false)
+}
+
+func spansSlider(node Node, from, to Point) bool {
+	r := node.Extents
+	if node.Role != "slider" || r == nil {
+		return false
+	}
+	inside := func(p Point) bool { return p.X >= r.X && p.X < r.X+r.Width && p.Y >= r.Y && p.Y < r.Y+r.Height }
+	return inside(from) && inside(to)
+}
+
+// Wayland applications can report a local origin and include client-side shadows.
+// Only translate from a frame that exactly matches the captured content.
+func sliderFrame(obs Observation, index int, window Rect) (Ref, *Rect) {
+	matches := func(r *Rect) bool { return r != nil && r.Width == window.Width && r.Height == window.Height }
+	if matches(obs.Window.Extents) {
+		return obs.Window.Ref, obs.Window.Extents
+	}
+	for index >= 0 && index < len(obs.Nodes) {
+		n := obs.Nodes[index]
+		if n.Role == "document web" && matches(n.Extents) {
+			return n.Ref, n.Extents
+		}
+		if n.Parent >= index {
+			break
+		}
+		index = n.Parent
+	}
+	return Ref{}, nil
+}
+
+func sliderPoint(p Point, window, frame Rect) Point {
+	return Point{X: p.X - window.X + frame.X, Y: p.Y - window.Y + frame.Y}
+}
+
+// DragObserved shortens motion only for a unique slider still covering both points.
+func (e *Engine) DragObserved(ctx context.Context, target GlobalTarget, obs Observation, window Rect, from, to Point) error {
+	var candidate *Node
+	var frameRef Ref
+	var frame *Rect
+	start, end := from, to
+	for i, n := range obs.Nodes {
+		if n.Role != "slider" {
+			continue
+		}
+		a, b := from, to
+		var ref Ref
+		var r *Rect
+		if e.Wayland() {
+			ref, r = sliderFrame(obs, i, window)
+			if r == nil {
+				continue
+			}
+			a, b = sliderPoint(from, window, *r), sliderPoint(to, window, *r)
+		}
+		if spansSlider(n, a, b) {
+			if candidate != nil {
+				return e.Drag(ctx, target, from, to)
+			}
+			candidate = &obs.Nodes[i]
+			frameRef, frame, start, end = ref, r, a, b
+		}
+	}
+	if candidate == nil {
+		return e.Drag(ctx, target, from, to)
+	}
+	current, err := e.Revalidate(ctx, obs.Window, *candidate)
+	if err != nil {
+		return err
+	}
+	if frame != nil {
+		live := e.extents(ctx, frameRef)
+		if live == nil || *live != *frame {
+			return fail("STALE_SNAPSHOT", "Slider frame changed since observation")
+		}
+	}
+	if !spansSlider(current, start, end) {
+		return fail("STALE_SNAPSHOT", "Slider moved since observation")
+	}
+	return e.drag(ctx, target, from, to, true)
+}
+
+func (e *Engine) drag(ctx context.Context, target GlobalTarget, from, to Point, slider bool) error {
 	if e.x11Input(ctx, target) {
-		return e.injector().Drag(ctx, target.native(), from, to)
+		return e.injector().Drag(ctx, target.native(), from, to, slider)
 	}
 	if helper, route := e.assisted(ctx); route != "" {
 		return e.granted(ctx, func() error { return helper.TargetedDrag(ctx, route, target.native(), from, to) })
@@ -417,14 +501,19 @@ func (e *Engine) Drag(ctx context.Context, target GlobalTarget, from, to Point) 
 		return possibly(err)
 	}
 	// Intermediate motion lets the application see a drag rather than a jump.
-	const steps = 10
+	steps := 10
+	if slider {
+		steps = 1
+	}
 	for i := 1; i <= steps; i++ {
-		point := Point{X: from.X + (to.X-from.X)*float64(i)/steps, Y: from.Y + (to.Y-from.Y)*float64(i)/steps}
+		point := Point{X: from.X + (to.X-from.X)*float64(i)/float64(steps), Y: from.Y + (to.Y-from.Y)*float64(i)/float64(steps)}
 		if err := pointer.PointerMove(ctx, point); err != nil {
 			_ = pointer.PointerRelease(context.WithoutCancel(ctx), "left")
 			return possibly(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !slider {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	if err := pointer.PointerRelease(ctx, "left"); err != nil {
 		return possibly(err)

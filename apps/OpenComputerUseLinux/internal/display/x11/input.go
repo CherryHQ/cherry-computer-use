@@ -383,7 +383,7 @@ func (e *Backend) PointerClick(ctx context.Context, target display.Target, point
 }
 
 // Drag holds the left button from one point to another inside the target window.
-func (e *Backend) Drag(ctx context.Context, target display.Target, from, to display.Point) error {
+func (e *Backend) Drag(ctx context.Context, target display.Target, from, to display.Point, slider bool) error {
 	return e.withGlobalInput(ctx, target, func(a *globalAction) error {
 		if !a.contains(to) {
 			return display.Fail("INVALID_ARGUMENT", "The drag must end inside the target window")
@@ -395,18 +395,25 @@ func (e *Backend) Drag(ctx context.Context, target display.Target, from, to disp
 			return err
 		}
 		a.sent = true
-		const steps = 12
+		steps := 12
+		if slider {
+			steps = 1
+		}
 		for step := 1; step <= steps; step++ {
 			if err := a.checkCancelled(); err != nil {
 				return err
 			}
-			time.Sleep(20 * time.Millisecond)
-			x := from.X + (to.X-from.X)*float64(step)/steps
-			y := from.Y + (to.Y-from.Y)*float64(step)/steps
+			if !slider {
+				time.Sleep(20 * time.Millisecond)
+			}
+			x := from.X + (to.X-from.X)*float64(step)/float64(steps)
+			y := from.Y + (to.Y-from.Y)*float64(step)/float64(steps)
 			xtest.FakeInput(a.in.conn, xproto.MotionNotify, 0, 0, a.in.root, int16(math.Round(x)), int16(math.Round(y)), 0)
 		}
 		a.in.sync()
-		time.Sleep(20 * time.Millisecond)
+		if !slider {
+			time.Sleep(20 * time.Millisecond)
+		}
 		a.in.release(held{'b', 1}, xproto.ButtonRelease)
 		return nil
 	})

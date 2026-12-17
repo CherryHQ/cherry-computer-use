@@ -1,21 +1,19 @@
 import Foundation
 
-/// Delivers text and key input to Chromium and Electron pages over the Chrome DevTools Protocol.
-///
-/// This mirrors `packages/runtime-go/webcdp` for the macOS Swift runtime: the same discovery rules
-/// (`--remote-debugging-port` or `DevToolsActivePort` inside `--user-data-dir`), the same page-target
-/// selection, and the same `Input.insertText` / `Input.dispatchKeyEvent` payloads. Every failure
-/// returns false so the caller keeps using Accessibility, never "delivered but ignored".
+/// Page input uses only debug channels exposed by the app at launch. A drag is never retried
+/// through a second route once page dispatch begins.
 enum WebCDPInput {
     struct Target: Equatable {
         let title: String
         let webSocketURL: String
+        var pageURL: String? = nil
     }
 
     /// A page target resolved while observing a window, so input never has to discover it.
     struct Endpoint: Equatable {
         let webSocketURL: String
         let title: String
+        var pageURL: String? = nil
     }
 
     enum Outcome {
@@ -47,11 +45,128 @@ enum WebCDPInput {
 
     // MARK: - Input
 
-    /// Resolves the page channel for a window. Called while observing, never while typing.
-    static func resolveEndpoint(pid: pid_t, windowTitle: String?) -> Endpoint? {
-        guard isEnabled, let port = port(forPID: pid) else { return nil }
-        guard let target = selectTarget(pageTargets(port: port), windowTitle: windowTitle) else { return nil }
-        return Endpoint(webSocketURL: target.webSocketURL, title: target.title)
+    /// Only a negative launch-flag check is stable for the lifetime of one running app session.
+    struct Discovery {
+        private var noFlagsPID: pid_t?
+
+        mutating func resolveEndpoint(pid: pid_t, windowTitle: String?, read: (pid_t) -> String? = commandLine) -> Endpoint? {
+            guard isEnabled, noFlagsPID != pid, let line = read(pid) else { return nil }
+            guard portFromCommandLine(line) != nil || userDataDir(fromCommandLine: line) != nil else {
+                noFlagsPID = pid
+                return nil
+            }
+            guard let port = port(from: line),
+                  let target = selectTarget(pageTargets(port: port), windowTitle: windowTitle) else { return nil }
+            return Endpoint(webSocketURL: target.webSocketURL, title: target.title, pageURL: target.pageURL)
+        }
+    }
+
+    struct PageDrag {
+        let pid: pid_t
+        let url: String
+        let frame: CGRect
+        let from: CGPoint
+        let to: CGPoint
+
+        func viewportPoints(_ viewport: [String: Any]) throws -> (CGPoint, CGPoint) {
+            // AX includes the scrollbars. CDP reports the content viewport in CSS pixels.
+            guard let zoom = viewport["zoom"] as? Double, zoom.isFinite, zoom > 0,
+                  viewport["scale"] as? Double == 1,
+                  let width = viewport["clientWidth"] as? Double, let height = viewport["clientHeight"] as? Double,
+                  (-1...20).contains(frame.width - width * zoom), (-1...20).contains(frame.height - height * zoom) else {
+                throw SDKDomainError("STALE_SNAPSHOT", "Page viewport changed")
+            }
+            func convert(_ p: CGPoint) throws -> CGPoint {
+                let point = CGPoint(x: (p.x - frame.minX) / zoom, y: (p.y - frame.minY) / zoom)
+                guard CGRect(x: 0, y: 0, width: width, height: height).contains(point) else {
+                    throw SDKDomainError("STALE_SNAPSHOT", "Drag is outside the page viewport")
+                }
+                return point
+            }
+            return try (convert(from), convert(to))
+        }
+    }
+
+    // Only connect to a page channel the application already exposed. Never start a debugger.
+    static func drag(_ drag: PageDrag, endpoint: Endpoint) throws -> InputDelivery {
+        let stale = SDKDomainError("STALE_SNAPSHOT", "Cannot uniquely bind the page to the observed window")
+        try requireUsableComputerUseSession()
+        guard isEnabled, endpoint.pageURL == drag.url, let page = URL(string: endpoint.webSocketURL), page.scheme == "ws",
+              page.host == "127.0.0.1", let port = page.port, page.path.hasPrefix("/devtools/page/"),
+              let version = URL(string: "http://127.0.0.1:\(port)/json/version"),
+              let info = try? JSONSerialization.jsonObject(with: fetch(version)) as? [String: Any],
+              let address = info["webSocketDebuggerUrl"] as? String,
+              address.hasPrefix("ws://127.0.0.1:\(port)/devtools/browser/") else { throw stale }
+        let session = try runSync { try await openSession(address) }
+        defer { session.task.cancel(with: .normalClosure, reason: nil) }
+        let processes = try session.request("SystemInfo.getProcessInfo")["processInfo"] as? [[String: Any]]
+        guard processes?.contains(where: { $0["type"] as? String == "browser" && $0["id"] as? pid_t == drag.pid }) == true,
+              let targets = try session.request("Target.getTargets")["targetInfos"] as? [[String: Any]] else { throw stale }
+        let pages = targets.filter { $0["type"] as? String == "page" }
+        guard pages.count == 1, pages[0]["targetId"] as? String == page.lastPathComponent,
+              pages[0]["url"] as? String == drag.url,
+              let id = try session.request("Target.attachToTarget", ["targetId": page.lastPathComponent, "flatten": true])["sessionId"] as? String else { throw stale }
+        session.pageSession = id
+        guard let metrics = try session.request("Page.getLayoutMetrics")["cssVisualViewport"] as? [String: Any] else { throw stale }
+        let (start, end) = try drag.viewportPoints(metrics)
+        try requireUsableComputerUseSession()
+        try session.request("Input.setInterceptDrags", ["enabled": true])
+        defer { _ = try? session.request("Input.setInterceptDrags", ["enabled": false]) }
+        try session.request("Page.enable")
+        guard let root = try session.request("Page.getFrameTree")["frameTree"] as? [String: Any],
+              let frame = root["frame"] as? [String: Any], frame["url"] as? String == drag.url else { throw stale }
+        try performGesture(from: start, to: end, send: session.request, intercepted: { session.dragData })
+        return .page
+    }
+
+    static func performGesture(from start: CGPoint, to end: CGPoint,
+                               validate: () throws -> Void = { try requireUsableComputerUseSession() },
+                               send: (String, [String: Any]) throws -> [String: Any],
+                               intercepted: () -> [String: Any]?) throws {
+        var point = start
+        var entered = false
+        var pressed = false
+        func mouse(_ type: String) throws {
+            _ = try send("Input.dispatchMouseEvent", ["type": type, "x": point.x, "y": point.y,
+                "button": "left", "buttons": type == "mouseReleased" ? 0 : 1, "clickCount": type == "mouseMoved" ? 0 : 1])
+        }
+        func dispatch(_ type: String, _ data: [String: Any]) throws {
+            if type != "dragCancel" { try validate() }
+            _ = try send("Input.dispatchDragEvent", ["type": type, "x": point.x, "y": point.y, "data": data])
+        }
+        try validate()
+        do {
+            pressed = true
+            try mouse("mousePressed")
+            for step in 1...10 {
+                Thread.sleep(forTimeInterval: 0.016)
+                try validate()
+                let t = CGFloat(step) / 10
+                point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+                if let data = intercepted() {
+                    if !entered { try dispatch("dragEnter", data); entered = true }
+                    try dispatch("dragOver", data)
+                } else {
+                    try mouse("mouseMoved")
+                }
+            }
+            try validate()
+            if let data = intercepted() {
+                if !entered { try dispatch("dragEnter", data); try dispatch("dragOver", data) }
+                try dispatch("drop", data)
+            }
+            pressed = false
+            try mouse("mouseReleased")
+        } catch {
+            if pressed {
+                if let data = intercepted() { try? dispatch("dragCancel", data) }
+                do { try mouse("mouseReleased") } catch {
+                    throw SDKDomainError("CLEANUP_FAILED", "Could not confirm the page mouse release", effect: "possible")
+                }
+            }
+            if let error = error as? SDKDomainError { throw error }
+            throw SDKDomainError("TARGET_UNAVAILABLE", "Page drag interrupted. Observe before retrying.", effect: "possible")
+        }
     }
 
     static func insertText(_ text: String, endpoint: Endpoint) -> Outcome {
@@ -104,7 +219,10 @@ enum WebCDPInput {
     // MARK: - Discovery
 
     static func port(forPID pid: pid_t) -> Int? {
-        guard let line = commandLine(pid: pid) else { return nil }
+        commandLine(pid: pid).flatMap { port(from: $0) }
+    }
+
+    private static func port(from line: String) -> Int? {
         if let port = portFromCommandLine(line) {
             return port
         }
@@ -120,13 +238,16 @@ enum WebCDPInput {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        // Drain stdout before waiting. waitUntilExit polls the caller's run loop even after EOF.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do {
             try process.run()
         } catch {
             return nil
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        exited.wait()
         guard process.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -169,7 +290,7 @@ enum WebCDPInput {
             guard entry["type"] as? String == "page",
                   let webSocketURL = entry["webSocketDebuggerUrl"] as? String,
                   !webSocketURL.isEmpty else { return nil }
-            return Target(title: entry["title"] as? String ?? "", webSocketURL: webSocketURL)
+            return Target(title: entry["title"] as? String ?? "", webSocketURL: webSocketURL, pageURL: entry["url"] as? String)
         }
     }
 
@@ -281,17 +402,36 @@ enum WebCDPInput {
 
     final class Session: @unchecked Sendable {
         let task: URLSessionWebSocketTask
+        private let counter = NSLock()
         private var nextIdentifier = 0
+        var pageSession: String?
+        private let intercepted = Box<Data>()
+        var dragData: [String: Any]? {
+            guard let data = intercepted.get() else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+
+        @discardableResult
+        func request(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
+            let json = objectJSON(params)
+            let result = try runSync(timeout: 2, onTimeout: { task.cancel(with: .goingAway, reason: nil) }) {
+                try await self.call(method: method, paramsJSON: json)
+            }
+            return try JSONSerialization.jsonObject(with: result) as? [String: Any] ?? [:]
+        }
 
         init(task: URLSessionWebSocketTask) {
             self.task = task
         }
 
         func call(method: String, paramsJSON: String) async throws -> Data {
-            nextIdentifier += 1
-            let identifier = nextIdentifier
+            let identifier = counter.withLock {
+                nextIdentifier += 1
+                return nextIdentifier
+            }
             let escapedMethod = objectJSON(method)
-            let payload = "{\"id\":\(identifier),\"method\":\(escapedMethod),\"params\":\(paramsJSON)}"
+            let routing = pageSession.map { "\"sessionId\":\(objectJSON($0))," } ?? ""
+            let payload = "{\(routing)\"id\":\(identifier),\"method\":\(escapedMethod),\"params\":\(paramsJSON)}"
             try await task.send(.string(payload))
             while true {
                 let message = try await task.receive()
@@ -305,6 +445,18 @@ enum WebCDPInput {
                     continue
                 }
                 guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let pageSession, envelope["sessionId"] as? String != pageSession { continue }
+                if pageSession != nil, let method = envelope["method"] as? String,
+                   let params = envelope["params"] as? [String: Any] {
+                    if method == "Page.frameNavigated", let frame = params["frame"] as? [String: Any], frame["parentId"] == nil {
+                        task.cancel(with: .goingAway, reason: nil)
+                        throw CDPFailure(message: "Page changed during drag")
+                    }
+                    if method == "Input.dragIntercepted", var data = params["data"] as? [String: Any] {
+                        data.removeValue(forKey: "files")
+                        intercepted.set(try JSONSerialization.data(withJSONObject: data))
+                    }
+                }
                 guard let responseID = envelope["id"] as? Int, responseID == identifier else { continue }
                 if let error = envelope["error"] as? [String: Any] {
                     throw CDPFailure(message: error["message"] as? String ?? "DevTools error")
@@ -347,7 +499,7 @@ enum WebCDPInput {
     }
 
     /// The SDK action path is synchronous; bridge to the async transport with a bounded wait.
-    private static func runSync<T: Sendable>(timeout: TimeInterval = 15, _ body: @escaping @Sendable () async throws -> T) throws -> T {
+    private static func runSync<T: Sendable>(timeout: TimeInterval = 15, onTimeout: () -> Void = {}, _ body: @escaping @Sendable () async throws -> T) throws -> T {
         let semaphore = DispatchSemaphore(value: 0)
         let box = Box<Result<T, Error>>()
         Task.detached {
@@ -359,6 +511,7 @@ enum WebCDPInput {
             semaphore.signal()
         }
         guard semaphore.wait(timeout: .now() + timeout) == .success else {
+            onTimeout()
             throw CDPFailure(message: "DevTools call timed out")
         }
         guard let result = box.get() else { throw CDPFailure(message: "DevTools call produced no result") }
