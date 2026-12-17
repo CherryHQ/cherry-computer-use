@@ -1,5 +1,27 @@
 # @cherrystudio/computer-use
 
+## 0.4.0
+
+### Minor Changes
+
+- [#43](https://github.com/CherryHQ/cherry-computer-use/pull/43) [`a6c94d1`](https://github.com/CherryHQ/cherry-computer-use/commit/a6c94d1eea7167cad2dccb9204c88ab72a47e519) Thanks [@DeJeune](https://github.com/DeJeune)! - Remove macOS virtual display creation and window parking. Remove `taskOptions.virtualDisplay` and `windowPlacement` from calls before upgrading. Locked Use and window selection remain available.
+
+  Improve Locked Use recovery, macOS accessibility interactions, Windows input verification and Linux input bounds checks. Handle MCP cancellation consistently across native runtimes.
+
+### Patch Changes
+
+- [#46](https://github.com/CherryHQ/cherry-computer-use/pull/46) [`26aa803`](https://github.com/CherryHQ/cherry-computer-use/commit/26aa803b96c88ec6ea57ad68a394bca08f522cff) Thanks [@DeJeune](https://github.com/DeJeune)! - Skip the macOS redraw delay for dispatch-only accessibility clicks and secondary actions. When an observation is requested without a screenshot, use window change notifications to read back sooner. Restore the normal action timeout after targeted lookups to avoid reporting completed presses as timeouts.
+
+- [#46](https://github.com/CherryHQ/cherry-computer-use/pull/46) [`26aa803`](https://github.com/CherryHQ/cherry-computer-use/commit/26aa803b96c88ec6ea57ad68a394bca08f522cff) Thanks [@DeJeune](https://github.com/DeJeune)! - Improve macOS background slider drags and expose a single set of matching web dropdown options. Reuse title reads and skip repeated checks for missing debugging flags. SDK drags can use an already enabled loopback page channel when the application, window, page and viewport match.
+
+- [#46](https://github.com/CherryHQ/cherry-computer-use/pull/46) [`26aa803`](https://github.com/CherryHQ/cherry-computer-use/commit/26aa803b96c88ec6ea57ad68a394bca08f522cff) Thanks [@DeJeune](https://github.com/DeJeune)! - Reduce macOS window observation and query latency by avoiding redundant permission diagnostics and run loop polling during page input discovery.
+
+  Skip hidden submenus when reading macOS windows. Structured AX reads now omit text formatting and reuse successful accessibility initialization within the same app session.
+
+- [#46](https://github.com/CherryHQ/cherry-computer-use/pull/46) [`26aa803`](https://github.com/CherryHQ/cherry-computer-use/commit/26aa803b96c88ec6ea57ad68a394bca08f522cff) Thanks [@DeJeune](https://github.com/DeJeune)! - Route background drags to the captured macOS window when window routing is available. If a drag is cancelled, release the button at the last dispatched position without switching to global input.
+
+- [#46](https://github.com/CherryHQ/cherry-computer-use/pull/46) [`26aa803`](https://github.com/CherryHQ/cherry-computer-use/commit/26aa803b96c88ec6ea57ad68a394bca08f522cff) Thanks [@DeJeune](https://github.com/DeJeune)! - Shorten verified slider drags on Windows and Linux. SDK drags can now deliver HTML drops through an existing local CDP connection when a single page fills the observed window.
+
 ## 0.3.0
 
 ### Minor Changes
