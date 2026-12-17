@@ -11,7 +11,14 @@ struct SDKInputGap: Sendable {
     private let maxWait: TimeInterval
     private let sample: @Sendable () -> TimeInterval
 
-    init(_ raw: Any, sample: @escaping @Sendable () -> TimeInterval = SDKInputGap.desktopAge) throws {
+    private let launchProtection: (any SDKTaskProtection)?
+    private let sessionState: @Sendable () -> LockedUseSession.State
+
+    init(_ raw: Any, launchProtection: (any SDKTaskProtection)? = nil,
+         sessionState: @escaping @Sendable () -> LockedUseSession.State = { LockedUseSession.current().state },
+         sample: @escaping @Sendable () -> TimeInterval = SDKInputGap.desktopAge) throws {
+        self.launchProtection = launchProtection
+        self.sessionState = sessionState
         let invalid = SDKDomainError("INVALID_ARGUMENT", "Expected quietMs (1-5000) and maxWaitMs (0-10000)")
         guard let options = raw as? [String: Any], Set(options.keys) == ["quietMs", "maxWaitMs"] else { throw invalid }
         func seconds(_ key: String, _ bounds: ClosedRange<Int>) throws -> TimeInterval {
@@ -22,6 +29,13 @@ struct SDKInputGap: Sendable {
         quiet = try seconds("quietMs", 1...5000)
         maxWait = try seconds("maxWaitMs", 0...10000)
         self.sample = sample
+    }
+
+    func prepareLaunch(_ cancellation: SDKCancellation) throws(SDKDomainError) {
+        guard let launchProtection, sessionState() == .locked else { return }
+        // Acquire the task lease before sampling. Actual dispatch re-enters protection and rechecks input.
+        do { _ = try launchProtection.perform(cancellation: cancellation) { () } }
+        catch { throw error as? SDKDomainError ?? SDKDomainError("TARGET_UNAVAILABLE", "Could not prepare Locked Use") }
     }
 
     private static func desktopAge() -> TimeInterval {

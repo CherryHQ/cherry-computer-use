@@ -138,7 +138,12 @@ Native code verifies the resulting selection and rejects ambiguous or secure fie
 All platforms accept `includeAX` and `includeScreenshot` on `getAppState`. Both
 default to true; at least one must remain true. Skipped channels are not collected
 and report `OBSERVATION_NOT_REQUESTED` or `CAPTURE_NOT_REQUESTED`. Screenshot-only
-observations cannot reuse old element references. macOS additionally accepts
+observations cannot reuse old element references. On macOS, scrolling without
+an element ID can still target the bound window after a successful screenshot.
+When a web view hides its content, both ordinary and compact AX trees report
+`TARGET_UNAVAILABLE`. A missing control in that frame cannot prove absence.
+
+macOS additionally accepts
 `screenshot: { format: 'png' | 'jpeg' | 'webp', maxDimension?, jpegQuality? }`;
 WebP is lossless and `jpegQuality` affects only JPEG. SDK observations use explicit
 options rather than the CLI's user configuration file.
@@ -165,7 +170,10 @@ See [component packaging, configuration and validation boundaries](../../docs/de
 A host can enable this at startup on macOS, Windows and Linux X11 with the
 MIT-SCREEN-SAVER extension. Windows checks activity in the current session.
 Wayland rejects the option even when XWayland is running. Startup fails if
-the runtime cannot confirm support.
+the runtime cannot confirm support. After a successful handshake, if task
+setup fails and the runtime cannot confirm shutdown, startup rejects with
+`CLEANUP_FAILED` and `cleanup: 'unconfirmed'`. Do not retry with another runtime
+until cleanup is resolved.
 
 ```ts
 const computer = await ComputerUse.start({
@@ -182,7 +190,10 @@ that allow activation or move windows. A waiting request lets background
 reads, cancellation, stop and close proceed. A fresh observation can retire a
 waiting action's snapshot. A second disruptive request fails with
 `TARGET_UNAVAILABLE`. Continuous activity returns `USER_ACTIVE`. A locked macOS
-console or an invalid sample returns `INPUT_ACTIVITY_UNKNOWN`.
+console or an invalid sample returns `INPUT_ACTIVITY_UNKNOWN`. For a potential
+launch on a locked Mac, a task with Locked Use enabled first acquires its
+protection lease. The quiet interval still applies after acquisition and
+is checked again before launch.
 Both activity errors have effect `none`. Recheck authorization and observe
 again before deciding whether to act.
 
@@ -668,6 +679,10 @@ async function bind(raw: ComputerUseClient, appSessionId: string, windowId: stri
   another such request or cleanup is running. Background reads and stop
   remain available. Unconfirmed cleanup disables further disruptive work
   in the group. The coordinator never queues or retries writes.
+- Listen for `abort` on `desktop.cleanupUnconfirmed` to mark **all** owners
+  in the group as unable to send input. Check `.aborted` when subscribing
+  late. The signal stays set. Close remaining clients and confirm desktop
+  recovery before creating a new group.
 
 The host still controls grants, approval ordering, task ownership and user stop
 decisions. Independent processes, groups and calls through the original raw

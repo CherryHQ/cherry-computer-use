@@ -271,7 +271,7 @@ rpc.onRequest('shutdown', () => {
     rpc.dispose()
     writer.end(() => {
       if (mode === 'shutdown-signal') process.kill(process.pid, 'SIGTERM')
-      else process.exit(mode === 'shutdown-nonzero' ? 3 : 0)
+      else process.exit(mode.endsWith('shutdown-nonzero') ? 3 : 0)
     })
   }, 50)
   return {

@@ -23,6 +23,8 @@ export interface CoordinatedClient extends ComputerUseClient {
 }
 
 export interface DesktopCoordinator {
+  /** Aborts once when cleanup is unconfirmed. Further disruptive calls stay disabled for this group. */
+  readonly cleanupUnconfirmed: AbortSignal
   /** Use the returned client for all subsequent observations and actions. */
   attach(client: ComputerUseClient, options?: CallOptions): Promise<CoordinatedClient>
   /** Trusted host adapter only. Report independently attributed input on an already observed window. */
@@ -74,7 +76,7 @@ function remember(owner: Owner, session: AppSession) {
 export function createDesktopCoordinator(): DesktopCoordinator {
   const owners = new Set<Owner>()
   let active = 0
-  let unconfirmed = false
+  const cleanupUnconfirmed = new AbortController()
   let generation = 0
 
   function expire(control: Control, windowId: string, watch: Watch, { source, fromMs, toMs }: Notice) {
@@ -111,7 +113,7 @@ export function createDesktopCoordinator(): DesktopCoordinator {
   async function exclusive<T>(options: CallOptions, run: () => Promise<T>, cleanup = false) {
     checkOptions(options)
     if (!cleanup) {
-      if (unconfirmed)
+      if (cleanupUnconfirmed.signal.aborted)
         throw new ComputerUseError('CLOSED', 'Desktop cleanup is unconfirmed', { cleanup: 'unconfirmed' })
       if (active) throw new ComputerUseError('TARGET_UNAVAILABLE', 'Another desktop operation is still running')
     }
@@ -119,7 +121,7 @@ export function createDesktopCoordinator(): DesktopCoordinator {
     try {
       return await run()
     } catch (error) {
-      if (error instanceof ComputerUseError && error.cleanup === 'unconfirmed') unconfirmed = true
+      if (error instanceof ComputerUseError && error.cleanup === 'unconfirmed') cleanupUnconfirmed.abort()
       throw error
     } finally {
       active--
@@ -134,7 +136,7 @@ export function createDesktopCoordinator(): DesktopCoordinator {
       owner.clear()
     }
     client.onClosed((event) => {
-      if (event.cleanup === 'unconfirmed') unconfirmed = true
+      if (event.cleanup === 'unconfirmed') cleanupUnconfirmed.abort()
       retire()
     })
 
@@ -322,6 +324,7 @@ export function createDesktopCoordinator(): DesktopCoordinator {
   }
 
   return {
+    cleanupUnconfirmed: cleanupUnconfirmed.signal,
     async attach(client, options = {}) {
       const next = callBudget(options)
       if (memberships.has(client)) throw new ComputerUseError('INVALID_ARGUMENT', 'Client already coordinated')

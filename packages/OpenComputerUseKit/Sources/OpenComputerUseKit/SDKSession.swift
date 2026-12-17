@@ -190,12 +190,12 @@ public final class SDKSession: @unchecked Sendable {
             _ = self.lock.withLock { self.pending.removeValue(forKey: id) }
         }
         execution.async {
-            self.admit(id, method, message, cancellation, started: ProcessInfo.processInfo.systemUptime, execute: execute)
+            self.admit(id, method, message, cancellation, execute: execute)
         }
     }
 
     private func admit(_ id: String, _ method: String, _ message: SDKMessage, _ token: SDKCancellation,
-                       started: TimeInterval, execute: @escaping @Sendable () -> Void) {
+                       started: TimeInterval? = nil, execute: @escaping @Sendable () -> Void) {
         guard lock.withLock({ pending[id] === token }) else { return }
         let resumed = waiting?.token === token
         if resumed { waiting = nil }
@@ -216,7 +216,13 @@ public final class SDKSession: @unchecked Sendable {
                     throw SDKDomainError("APP_SESSION_STOPPED", "Application control has stopped")
                 }
             }
-            let elapsed = resumed ? ProcessInfo.processInfo.systemUptime - started : 0
+            if !resumed, method == "resolveApp" {
+                try gap.prepareLaunch(token)
+                if token.isCancelled { execute(); return }
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let started = started ?? now
+            let elapsed = now - started
             if let delay = try gap.delay(elapsed: elapsed) {
                 waiting = (id, token)
                 execution.asyncAfter(deadline: .now() + delay) {
