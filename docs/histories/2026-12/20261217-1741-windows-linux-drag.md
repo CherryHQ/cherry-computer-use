@@ -49,3 +49,5 @@ Codex，GPT-6。Windows x64 和 WSL2 Ubuntu 22.04 x64，Linux 使用独立 D-Bus
 原生滑块此前一直走完整轨迹。合成器的布局坐标与 AT-SPI 返回的应用内坐标不同。例如 Sway 报告内容区域为 (262, 234, 500, 300)，AT-SPI 窗口包含阴影，为 (0, 0, 532, 342)，文档位于 (16, 10, 500, 300)。现在两个端点使用同一个窗口矩形，只有尺寸吻合的窗口或祖先文档可用作坐标参考。执行前重新检查滑块与参考区域。无法确定时保留普通拖拽。每例新建客户端，原生耗时包含首次创建虚拟指针时保留的 200 ms 等待。
 
 Linux Go 测试及 Sway、Hyprland 上的 `TestWlrootsVirtualKeyboard`、`TestWlrootsPointerAndCapture` 均通过。原生 HTML 拖放有波动，单轮 5 例不能证明稳定性。另一次使用 labwc 提供的嵌套输出时，Hyprland 的页面手势出现 5 秒超时，滑块值虽改变但调用报错。此环境问题与表中使用 Hyprland 自身无头输出的结果分开记录，未放宽超时或自动重试。没有测试物理显示器或多屏缩放。
+
+Windows 指针路由测试现在同时加载 Send-Drag 和 Test-SliderDrag。在没有 UIA 的 Win32 模型中验证普通拖拽仍发送 15 条事件，且始终发往起始子窗口。完整 windows-runtime.test.ps1 本地通过。
