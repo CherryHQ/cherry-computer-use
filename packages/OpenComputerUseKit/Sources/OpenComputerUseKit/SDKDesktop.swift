@@ -81,6 +81,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         var pages: SDKControlPages?
     }
     private let engine = ComputerUseService()
+    private let waitForRedraw: (AXRedrawObserver?, SDKCancellation) -> Void
     private var apps: [String: RunningAppDescriptor] = [:]
     final class AppControl: @unchecked Sendable {
         let id = UUID().uuidString
@@ -91,6 +92,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         fileprivate var keyboardTarget: (id: String, snapshot: Snapshot)?
         /// Resolved while observing; nil means this window has no page channel.
         fileprivate var webCDP: WebCDPInput.Endpoint?
+        fileprivate var discovery = WebCDPInput.Discovery()
         fileprivate var windows: Set<CGWindowID> = []
         fileprivate var bindings = SDKWindowBindings()
         fileprivate var pointer: SDKPointerTap?
@@ -117,7 +119,15 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
     private(set) var inputGap: SDKInputGap?
     private var configured = false
 
-    public init(protection: (any SDKTaskProtection)? = nil) { self.protection = protection }
+    public convenience init(protection: (any SDKTaskProtection)? = nil) {
+        self.init(protection: protection, waitForRedraw: AXRedrawObserver.wait)
+    }
+
+    init(protection: (any SDKTaskProtection)? = nil,
+         waitForRedraw: @escaping (AXRedrawObserver?, SDKCancellation) -> Void) {
+        self.protection = protection
+        self.waitForRedraw = waitForRedraw
+    }
 
     public var cleanupTimeout: TimeInterval { configured ? 10 : 1 }
 
@@ -396,6 +406,13 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
             control.snapshots.removeAll()
             control.keyboardTarget = nil
             try validateTarget(action, in: snapshot, control: control)
+            let needsRedraw: Bool
+            switch action.kind {
+            case .click, .secondaryAction:
+                needsRedraw = method == "act" && actionReadBackEnabled(environment: ProcessInfo.processInfo.environment)
+            default: needsRedraw = false
+            }
+            let redraw = needsRedraw ? AXRedrawObserver(snapshot.state) : nil
             let windowID = snapshot.state.targetWindowID
             if let windowID {
                 try control.pointer?.check()
@@ -428,6 +445,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
                 control.keyboardTarget = (action.snapshotID, retained)
                 return receipt(["status": "completed", "appSessionId": control.id])
             }
+            if needsRedraw, delivery == .accessibility { waitForRedraw(redraw, cancellation) }
             do {
                 let updated = try observe(snapshot.options, control: control, cancellation: cancellation)
                 return receipt(["status": "completed", "observation": ["status": "available", "snapshot": updated]])
@@ -462,11 +480,16 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         case let .click(elementID, point, button, count):
             return try engine.performClick(on: state, elementIndex: elementID, x: point.map { Double($0.x) }, y: point.map { Double($0.y) }, clickCount: count, mouseButton: button, pointerPath: action.pointerPath())
         case let .secondaryAction(elementID, actionID):
-            try engine.performSecondaryAction(on: state, elementIndex: elementID, action: actionID)
-            return state.mode == .fixture ? .fixture : .accessibility
+            return try engine.performSecondaryAction(on: state, elementIndex: elementID, action: actionID)
         case let .scroll(elementID, direction, pages):
             return try engine.performScroll(on: state, direction: direction, elementIndex: elementID ?? "0", pages: pages, pointerPath: action.pointerPath())
         case let .drag(from, to):
+            if action.pointerPath() == .appPost, let endpoint = control.webCDP, state.screenshotData != nil,
+               let drag = try SnapshotBuilder.pageDrag(in: state,
+                   from: engine.screenshotToGlobalPoint(snapshot: state, x: from.x, y: from.y),
+                   to: engine.screenshotToGlobalPoint(snapshot: state, x: to.x, y: to.y)) {
+                return try WebCDPInput.drag(drag, endpoint: endpoint)
+            }
             return try engine.performDrag(on: state, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y, pointerPath: action.pointerPath())?.delivery ?? .fixture
         case let .typeText(text, keyMethod):
             // Chromium and Electron pages only accept real page input. The channel was resolved while
@@ -662,7 +685,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
             var titles: [Int: String] = [:]
             if let index = pages.uniqueID.flatMap(Int.init), let record = state.elements[index],
                let element = record.element, !record.isSyntheticText {
-                titles[index] = text(element, kAXTitleAttribute)
+                titles[index] = record.observedTitle ?? text(element, kAXTitleAttribute)
             }
             try check(cancellation)
             let page = try pages.page(query, snapshotID: id)
@@ -739,7 +762,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         // Resolve the page channel here, once per observation, instead of inferring it from input later.
         control.webCDP = state.mode == .fixture
             ? nil
-            : WebCDPInput.resolveEndpoint(pid: state.app.pid, windowTitle: state.windowTitle)
+            : control.discovery.resolveEndpoint(pid: state.app.pid, windowTitle: state.windowTitle)
         let snapshotID = UUID().uuidString
         let image = state.screenshotData.flatMap { data -> (Data, Int, Int)? in
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -751,7 +774,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         var titles: [Int: String] = [:]
         let elements = state.elements.keys.sorted().map { index -> [String: Any] in
             let record = state.elements[index]!
-            if let element = record.element, !record.isSyntheticText { titles[index] = text(element, kAXTitleAttribute) }
+            if let element = record.element, !record.isSyntheticText { titles[index] = record.observedTitle ?? text(element, kAXTitleAttribute) }
             return record.sdkElement(scale: scale)
         }
         let screenshot: [String: Any]

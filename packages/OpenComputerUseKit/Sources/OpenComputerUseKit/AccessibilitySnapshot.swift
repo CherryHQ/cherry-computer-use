@@ -18,6 +18,7 @@ final class ElementRecord {
     let isValueSettable: Bool
     let parentIndex: Int?
     let name: String?
+    let observedTitle: String?
     /// What the snapshot showed at this index, checked before any action on it; nil where no check applies.
     let identity: ElementIdentity?
 
@@ -35,6 +36,7 @@ final class ElementRecord {
         isValueSettable: Bool = false,
         parentIndex: Int? = nil,
         name: String? = nil,
+        observedTitle: String? = nil,
         identity: ElementIdentity? = nil
     ) {
         self.index = index
@@ -50,6 +52,7 @@ final class ElementRecord {
         self.isValueSettable = isValueSettable
         self.parentIndex = parentIndex
         self.name = name
+        self.observedTitle = observedTitle
         self.identity = identity
     }
 }
@@ -223,8 +226,7 @@ enum SnapshotBuilder {
 
         try requireUsableComputerUseSession()
 
-        let permissions = PermissionDiagnostics.current()
-        guard permissions.accessibilityTrusted else {
+        guard PermissionDiagnostics.accessibilityAuthorized else {
             throw ComputerUseError.permissionDenied("Accessibility permission is required. Run `open-computer-use doctor` and grant access to Cherry Computer Use.")
         }
 
@@ -233,7 +235,9 @@ enum SnapshotBuilder {
             || appHasLazyWebAccessibility(bundleURL: app.runningApplication.bundleURL))
         let systemWide = AXUIElementCreateSystemWide()
         var focusedApplication = copyElement(systemWide, attribute: kAXFocusedApplicationAttribute)
-        var focusedWindow = preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+        var focusedWindow = windowID == nil
+            ? preferredFocusedWindow(appElement: appElement, appPID: app.pid, focusedApplication: focusedApplication, systemWide: systemWide)
+            : nil
         if focusedWindow == nil, windowID == nil,
            recoveryPolicy == .allowActivation,
            recoverVisibleWindow(for: app, appElement: appElement, preferredWindow: nil) {
@@ -590,6 +594,15 @@ private func enableBestEffortAccessibilityModes(_ appElement: AXUIElement) -> Bo
     return manual == .success
 }
 
+// A single-window lookup can miss minimized windows and windows on another Space.
+func exactWindowInfo(
+    _ id: CGWindowID,
+    lookup: (CGWindowListOption, CGWindowID) -> [[String: Any]]? = { CGWindowListCopyWindowInfo($0, $1) as? [[String: Any]] }
+) -> [[String: Any]] {
+    if let direct = lookup(.optionIncludingWindow, id), !direct.isEmpty { return direct }
+    return lookup(.optionAll, kCGNullWindowID) ?? []
+}
+
 private struct WindowCapture {
     let windowID: CGWindowID
     let layer: Int
@@ -599,12 +612,8 @@ private struct WindowCapture {
 
     /// Exact binding: the window the AX tree was walked from.
     static func resolve(for pid: pid_t, exactWindowID: CGWindowID?, capture: Bool = true, imageConfig: ImageCaptureConfig? = nil) -> WindowCapture? {
-        guard let exactWindowID,
-              let infoList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
-        else {
-            return nil
-        }
-        for info in infoList {
+        guard let exactWindowID else { return nil }
+        for info in exactWindowInfo(exactWindowID) {
             guard
                 let number = info[kCGWindowNumber as String] as? NSNumber, number.uint32Value == exactWindowID,
                 let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
@@ -923,6 +932,26 @@ private struct TraversalElementKey: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
 }
 
+// Chromium can expose a second, detached copy of an open web dropdown beside its web area.
+func mirrorsPopup(_ titles: [String], in records: [Int: ElementRecord], scrollArea: Int) -> Bool {
+    guard !titles.isEmpty else { return false }
+    let options = records.values.filter { $0.role == kAXMenuItemRole as String }
+    let menus = Dictionary(grouping: options, by: \.parentIndex)
+    for (id, items) in menus {
+        guard let id, let menu = records[id], menu.role == kAXMenuRole as String,
+              let parent = menu.parentIndex, let popup = records[parent], popup.role == kAXPopUpButtonRole as String,
+              items.count == titles.count,
+              items.sorted(by: { $0.index < $1.index }).map(\.name) == titles else { continue }
+        var ancestor = popup.parentIndex
+        while let index = ancestor, let node = records[index] {
+            if node.role == "AXWebArea", node.parentIndex == scrollArea { return true }
+            guard let next = node.parentIndex, next < index else { break }
+            ancestor = next
+        }
+    }
+    return false
+}
+
 private struct TreeRenderer {
     let context: RenderContext
     var hasWebArea = false
@@ -1046,6 +1075,14 @@ private struct TreeRenderer {
         let localFrame = resolveLocalFrame(of: root, windowBounds: context.windowBounds)
         let rowTexts = role == kAXRowRole as String ? flattenedRowTexts(of: root, textLimit: context.textLimit) : []
         let childElements = children(of: root)
+        if role == kAXMenuRole as String, let parent, records[parent]?.role == kAXScrollAreaRole as String {
+            let titles = childElements.compactMap { child -> String? in
+                guard stringValue(of: child, attribute: kAXRoleAttribute) == kAXMenuItemRole as String,
+                      copyActions(child)?.contains("AXPick") == true else { return nil }
+                return stringValue(of: child, attribute: kAXTitleAttribute)
+            }
+            if titles.count == childElements.count, mirrorsPopup(titles, in: records, scrollArea: parent) { return }
+        }
         let hasActionableLinkDescendant =
             (role == kAXGroupRole as String || role == kAXUnknownRole as String)
             && exposesPrimaryClickAction
@@ -1186,7 +1223,8 @@ private struct TreeRenderer {
             prettyActions: prettyActions,
             isValueSettable: traits.contains("settable"),
             parentIndex: parent,
-            name: displayTitle ?? label,
+            name: displayTitle ?? label ?? (role == kAXMenuItemRole as String ? value : nil),
+            observedTitle: attributeValue(of: root, attribute: kAXTitleAttribute) as? String ?? "",
             identity: ElementIdentity(
                 role: stringValue(of: root, attribute: kAXRoleAttribute), subrole: subrole,
                 title: stringValue(of: root, attribute: kAXTitleAttribute),
@@ -2505,7 +2543,7 @@ extension SnapshotBuilder {
             throw ComputerUseError.message("targeted lookup is not supported for fixture apps")
         }
 
-        guard PermissionDiagnostics.current().accessibilityTrusted else {
+        guard PermissionDiagnostics.accessibilityAuthorized else {
             throw ComputerUseError.permissionDenied("Accessibility permission is required. Run `open-computer-use doctor` and grant access to Open Computer Use.")
         }
 
@@ -2573,6 +2611,35 @@ extension SnapshotBuilder {
         }
         let fresh = makeRecord(element, scan: scan, windowBounds: bounds, index: record.index)
         return (freshContext, fresh)
+    }
+
+    // Coordinate-only observations omit the tree. Hit-test just the starting point in the bound app.
+    static func dragAncestor(_ role: String, from start: CGPoint, to end: CGPoint, in snapshot: AppSnapshot) -> (AXUIElement, CGRect)? {
+        guard let window = snapshot.windowElement else { return nil }
+        let app = AXUIElementCreateApplication(snapshot.app.pid)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(start.x), Float(start.y), &hit) == .success,
+              var node = hit else { return nil }
+        for _ in 0..<32 {
+            if stringValue(of: node, attribute: kAXRoleAttribute) == role {
+                guard let frame = resolveLocalFrame(of: node, windowBounds: nil), frame.contains(start), frame.contains(end),
+                      belongsToWindow(node, window: window) else { return nil }
+                return (node, frame)
+            }
+            guard !CFEqual(node, window), let parent = copyElement(node, attribute: kAXParentAttribute),
+                  !CFEqual(node, parent) else { break }
+            node = parent
+        }
+        return nil
+    }
+
+    static func pageDrag(in snapshot: AppSnapshot, from start: CGPoint, to end: CGPoint) -> WebCDPInput.PageDrag? {
+        let app = AXUIElementCreateApplication(snapshot.app.pid)
+        guard let windows = copyArray(app, attribute: kAXWindowsAttribute), windows.count == 1,
+              let window = snapshot.windowElement, CFEqual(window, windows[0]),
+              let (area, frame) = dragAncestor("AXWebArea", from: start, to: end, in: snapshot),
+              let url = urlValue(of: area, attribute: kAXURLAttribute, textLimit: .max) else { return nil }
+        return WebCDPInput.PageDrag(pid: snapshot.app.pid, url: url, frame: frame, from: start, to: end)
     }
 
     static func belongsToWindow(_ element: AXUIElement, window: AXUIElement) -> Bool {

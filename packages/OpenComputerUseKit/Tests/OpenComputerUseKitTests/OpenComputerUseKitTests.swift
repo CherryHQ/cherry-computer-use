@@ -672,6 +672,18 @@ final class OpenComputerUseKitTests: XCTestCase {
         XCTAssertFalse(tccAuthorizationGranted(authValues: []))
     }
 
+    func testPermissionGrantedOnlyReadsStoredAuthorizationWhenNeeded() {
+        var reads = 0
+        func stored() -> Bool? {
+            reads += 1
+            return true
+        }
+        XCTAssertTrue(permissionGranted(persisted: stored(), runtime: true))
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(permissionGranted(persisted: stored(), runtime: false))
+        XCTAssertEqual(reads, 1)
+    }
+
     func testPermissionGrantedKeepsRuntimePreflightAuthoritativeForCurrentProcess() {
         XCTAssertTrue(permissionGranted(persisted: false, runtime: true))
         XCTAssertTrue(permissionGranted(persisted: nil, runtime: true))
@@ -2215,8 +2227,10 @@ final class OpenComputerUseKitTests: XCTestCase {
         let keepAlive = WindowOcclusionKeepAlive()
         let spi = FakeOcclusionSPI()
         let visibleBounds = CGRect(x: 10, y: 10, width: 100, height: 100)
-        XCTAssertTrue(keepAlive.keepVisible(windowID: 101, bounds: visibleBounds, spi: spi))
-        XCTAssertTrue(keepAlive.keepVisible(windowID: 102, bounds: visibleBounds, spi: spi))
+        XCTAssertFalse(keepAlive.keepVisible(windowID: 101, bounds: visibleBounds, spi: spi, covering: { _ in [visibleBounds] }))
+        XCTAssertNil(spi.calls[101])
+        XCTAssertTrue(keepAlive.keepVisible(windowID: 101, bounds: visibleBounds, spi: spi, covering: { _ in [] }))
+        XCTAssertTrue(keepAlive.keepVisible(windowID: 102, bounds: visibleBounds, spi: spi, covering: { _ in [] }))
         XCTAssertEqual(spi.states[101], false)
         XCTAssertEqual(spi.states[102], false)
 
@@ -2489,6 +2503,27 @@ final class OpenComputerUseKitTests: XCTestCase {
         )
 
         XCTAssertEqual(point, CGPoint(x: 530, y: 395))
+    }
+
+    func testExactWindowLookupOnlyEnumeratesOtherSpacesWhenNeeded() {
+        var calls: [CGWindowID] = []
+        var onScreen = true
+        let lookup: (CGWindowListOption, CGWindowID) -> [[String: Any]]? = { options, id in
+            calls.append(id)
+            if options == .optionIncludingWindow {
+                return onScreen ? [["window": id]] : []
+            }
+            XCTAssertEqual(options, .optionAll)
+            return [["window": CGWindowID(23)]]
+        }
+        XCTAssertEqual(exactWindowInfo(23, lookup: lookup).first?["window"] as? CGWindowID, 23)
+        XCTAssertEqual(calls, [23])
+
+        onScreen = false
+        calls.removeAll()
+        XCTAssertEqual(exactWindowInfo(23, lookup: lookup).first?["window"] as? CGWindowID, 23)
+        XCTAssertEqual(calls, [23, kCGNullWindowID])
+        XCTAssertTrue(exactWindowInfo(23, lookup: { _, _ in nil }).isEmpty)
     }
 
     func testWindowCapturePrefersFrontmostOverHintWhenModalOverlapsHintedWindow() {

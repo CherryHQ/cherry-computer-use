@@ -230,9 +230,9 @@ SDK 包名保持 `@cherrystudio/computer-use`。macOS helper 改为 `Cherry Comp
 ## Persistent automation additions (unreleased)
 
 - `resolveApp({ query })` resolves an unambiguous application name or runtime ID. Matching native builds can also launch installed applications: macOS bundles, Windows AppsFolder applications/executable paths, and Linux XDG desktop entries (D-Bus activation or Exec; no GIO tools required). Resolve first, then open an owned app session. Launch waits for a matching accessible window; obtain a fresh observation before input. Windows/Linux desktop policy may activate the launched application.
-- `perform(action)` validates and executes the same `Action` input as `act`, returning `{ status: 'completed', appSessionId }` without capturing another observation. This receipt confirms input dispatch, not the user's task outcome.
+- `perform(action)` validates and executes the same `Action` input as `act`, returning `{ status: 'completed', appSessionId }` without capturing another observation. This receipt confirms input dispatch, not the user's task outcome. On macOS, accessibility clicks and secondary actions skip the redraw delay in `perform`, including when requesting delivery details. For asynchronous UI changes, observe the expected state before continuing.
 - Every action consumes element/coordinate refs. Only `typeText`/`pressKey` through `perform` can reuse the last target snapshot ID, with native target validation. An explicit observation replaces that keyboard target; errors require fresh observation. A different app/window cannot inherit the target.
-- `act` retains its existing action-plus-observation behavior. New methods require matching rebuilt SDK/native artifacts. There is no automatic fallback or retry after an uncertain action.
+- `act` retains its existing action-plus-observation behavior. For macOS accessibility clicks and secondary actions without screenshots, a change notification from the observed window can shorten the wait before capture. An observation may still show an intermediate state. Check the expected outcome before taking the next step. New methods require matching rebuilt SDK/native artifacts. There is no automatic fallback or retry after an uncertain action.
 
 The host owns app selection authorization, persistent proxies, output delivery and permission revocation. These additions do not expose MCP or a JavaScript runtime in the SDK.
 
@@ -464,6 +464,19 @@ On macOS the final channel can be `accessibility`, `appPost` (targeted events),
 both `allowGlobalInput: true` on that action and the process setting
 `OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1`. A delivery receipt
 cannot establish application acceptance or unchanged foreground focus.
+
+On macOS, a background drag within one slider sends a single movement to the
+requested point. For HTML drag-and-drop, the SDK can use an existing local CDP
+channel when the application exposes exactly one window and one matching page.
+It checks the browser PID, page identity, URL and viewport before pressing.
+It never starts a debugger or retries a page gesture through another route.
+Without a page channel, targeted mouse events may start a native drag without
+completing the drop. Verify the destination from a fresh observation.
+
+For a web dropdown, open the popup and query its menu items again before clicking.
+The macOS tree uses the option value when a menu item has no name and omits a
+matching duplicate menu outside the web area. Options with the same name in the
+original list remain distinct.
 
 For extended `setValue`, a changed field that settles on a strict prefix or
 suffix can throw `PARTIAL_INPUT` with `effect: 'possible'`. Stop and retain

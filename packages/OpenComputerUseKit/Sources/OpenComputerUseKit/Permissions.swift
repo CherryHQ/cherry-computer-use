@@ -68,6 +68,10 @@ public struct PermissionDiagnostics: Sendable {
     public let accessibilityTrusted: Bool
     public let screenCaptureGranted: Bool
 
+    static var accessibilityAuthorized: Bool {
+        permissionGranted(persisted: TCCAuthorizationStore.current.accessibility, runtime: AXIsProcessTrusted())
+    }
+
     public static func current() -> PermissionDiagnostics {
         let persisted = TCCAuthorizationStore.current
         let runtimeAccessibilityTrusted = AXIsProcessTrusted()
@@ -476,8 +480,8 @@ func tccAuthorizationGranted(authValues: [Int32?]) -> Bool {
     authValues.contains(2)
 }
 
-func permissionGranted(persisted: Bool?, runtime: Bool) -> Bool {
-    (persisted == true) || runtime
+func permissionGranted(persisted: @autoclosure () -> Bool?, runtime: Bool) -> Bool {
+    runtime || persisted() == true
 }
 
 private struct TCCAuthorizationStore {

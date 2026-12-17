@@ -200,6 +200,59 @@ final class UpstreamNativeInputTests: XCTestCase {
         try fixture.wait { $0["view"] as? String == "" }
     }
 
+    func testSDKWaitsForAXRedrawOnlyWhenReturningAnObservation() throws {
+        try Self.requireLiveTests()
+        let fixture = try NativeInputFixture(source: "MacOSHitTestFixture.swift", hasCommands: false)
+        defer { fixture.close() }
+        var screenshotRequest = try fixture.snapshot()
+        screenshotRequest.observation.includeScreenshot = true
+        XCTAssertNil(AXRedrawObserver(screenshotRequest))
+
+        var waits = 0
+        let desktop = MacOSSDKDesktop { observer, cancellation in
+            waits += 1
+            XCTAssertNotNil(observer)
+            AXRedrawObserver.wait(observer, cancellation: cancellation)
+        }
+        defer { try? desktop.close() }
+        let app = try fixture.descriptor()
+        let resolved = try XCTUnwrap(try desktop.call("resolveApp", params: ["query": app.sdkID, "launch": false],
+            cancellation: SDKCancellation()) as? [String: Any])
+        let session = try XCTUnwrap(try desktop.call("openAppSession", params: ["appId": try XCTUnwrap(resolved["id"])],
+            cancellation: SDKCancellation()) as? [String: Any])
+        let sessionID = try XCTUnwrap(session["id"] as? String)
+        var presses = 0
+        for method in ["perform", "act", "performWithDelivery", "actWithDelivery"] {
+            for kind in ["click", "performSecondaryAction"] {
+                let query = try XCTUnwrap(try desktop.call("query", params: ["appSessionId": sessionID,
+                    "text": "Wrong target", "exact": true], cancellation: SDKCancellation()) as? [String: Any])
+                let snapshot = try XCTUnwrap(query["snapshot"] as? [String: Any])
+                let tree = try XCTUnwrap(snapshot["tree"] as? [String: Any])
+                let matches = try XCTUnwrap(tree["elements"] as? [[String: Any]])
+                XCTAssertEqual(matches.count, 1)
+                var params: [String: Any] = ["type": kind, "appSessionId": sessionID,
+                    "snapshotId": try XCTUnwrap(snapshot["id"]), "elementId": try XCTUnwrap(matches.first?["id"])]
+                if kind == "performSecondaryAction" { params["actionId"] = "AXPress" }
+                let previous = waits
+                let reply = try XCTUnwrap(try desktop.call(method, params: params, cancellation: SDKCancellation()) as? [String: Any])
+                let result = reply["result"] as? [String: Any] ?? reply
+                let observes = method.hasPrefix("act")
+                XCTAssertEqual(waits - previous, observes ? 1 : 0, "\(method) \(kind)")
+                XCTAssertEqual(result["status"] as? String, "completed")
+                if observes {
+                    let observation = try XCTUnwrap(result["observation"] as? [String: Any])
+                    XCTAssertEqual(observation["status"] as? String, "available")
+                    XCTAssertNotNil(observation["snapshot"])
+                } else {
+                    XCTAssertNil(result["observation"])
+                }
+                if method.hasSuffix("WithDelivery") { XCTAssertEqual(reply["delivery"] as? String, "accessibility") }
+                presses += 1
+                try fixture.wait { $0["wrongClicks"] as? Int == presses }
+            }
+        }
+    }
+
     func testBlankAndWindowClicksDoNotPressOtherControls() throws {
         try Self.requireLiveTests()
         let fixture = try NativeInputFixture(source: "MacOSHitTestFixture.swift", hasCommands: false)

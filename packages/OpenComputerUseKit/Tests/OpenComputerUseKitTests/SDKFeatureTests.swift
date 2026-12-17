@@ -3,6 +3,61 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class SDKFeatureTests: XCTestCase {
+    func testPopupMirrorRequiresAllOptionsInOrderInTheSameWebScrollArea() {
+        func record(_ index: Int, _ role: String, parent: Int, name: String? = nil) -> ElementRecord {
+            ElementRecord(index: index, identifier: nil, element: nil, localFrame: nil,
+                          role: role, rawActions: [], prettyActions: [], parentIndex: parent, name: name)
+        }
+        let nodes = [
+            2: record(2, "AXWebArea", parent: 1),
+            3: record(3, "AXPopUpButton", parent: 2),
+            4: record(4, "AXMenu", parent: 3),
+            5: record(5, "AXMenuItem", parent: 4, name: "Red"),
+            6: record(6, "AXMenuItem", parent: 4, name: "Blue")
+        ]
+        XCTAssertTrue(mirrorsPopup(["Red", "Blue"], in: nodes, scrollArea: 1))
+        XCTAssertFalse(mirrorsPopup(["Red"], in: nodes, scrollArea: 1))
+        XCTAssertFalse(mirrorsPopup(["Blue", "Red"], in: nodes, scrollArea: 1))
+        XCTAssertFalse(mirrorsPopup(["Red", "Blue"], in: nodes, scrollArea: 7))
+        let item = { (value: String) in
+            ElementIdentity(role: "AXMenuItem", subrole: nil, title: nil, description: nil, identifier: nil, value: value)
+        }
+        XCTAssertThrowsError(try ElementIdentity.validate(index: "5", recorded: item("Red"), now: item("Blue")))
+    }
+
+    func testRedrawRequiresAQuietIntervalAfterTheLastWindowChangeWithoutExtendingTheBudget() {
+        func duration(_ events: [TimeInterval]) -> TimeInterval {
+            var time: TimeInterval = 0
+            var changes = events[...]
+            AXRedrawObserver.waitForQuiet(cancellation: SDKCancellation(), now: { time }) { timeout in
+                if let next = changes.first, next <= time + timeout {
+                    time = changes.removeFirst()
+                    return true
+                }
+                time += timeout
+                return false
+            }
+            return time
+        }
+        XCTAssertEqual(duration([]), 0.15, accuracy: 0.0001)
+        XCTAssertEqual(duration([0]), 0.035, accuracy: 0.0001)
+        XCTAssertEqual(duration([0.05, 0.08, 0.1]), 0.135, accuracy: 0.0001)
+        XCTAssertEqual(duration([0.14]), 0.15, accuracy: 0.0001)
+        XCTAssertEqual(duration(stride(from: 0.0, through: 0.2, by: 0.01).map { $0 }), 0.15, accuracy: 0.0001)
+    }
+
+    func testRedrawStopsOnCancellationEvenWhenNoNotificationsArrive() {
+        let cancellation = SDKCancellation()
+        var time: TimeInterval = 0
+        AXRedrawObserver.waitForQuiet(cancellation: cancellation, now: { time }) { timeout in
+            time += timeout
+            cancellation.cancel()
+            return false
+        }
+        XCTAssertLessThanOrEqual(time, 0.015)
+        XCTAssertGreaterThan(time, 0)
+    }
+
     func testWindowNumberReuseCannotRebindAnExistingSession() throws {
         // Distinct AX identities stand in for two generations of one WindowServer number.
         let first = AXUIElementCreateApplication(getpid())

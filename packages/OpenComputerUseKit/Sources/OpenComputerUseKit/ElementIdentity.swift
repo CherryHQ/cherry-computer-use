@@ -12,7 +12,7 @@ struct ElementIdentity: Equatable {
     let identifier: String?
     let value: String?
 
-    static let valueIsName: Set<String> = [kAXStaticTextRole as String, kAXPopUpButtonRole as String]
+    static let valueIsName: Set<String> = [kAXStaticTextRole as String, kAXPopUpButtonRole as String, kAXMenuItemRole as String]
 
     init(role: String?, subrole: String?, title: String?, description: String?, identifier: String?, value: String?) {
         func text(_ string: String?) -> String? {

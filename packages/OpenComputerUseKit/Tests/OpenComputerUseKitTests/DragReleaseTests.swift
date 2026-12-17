@@ -85,6 +85,35 @@ final class DragReleaseTests: XCTestCase {
         XCTAssertEqual(keys, [Int64(chord.modifiers[0].keyCode), Int64(chord.keyCode), Int64(chord.keyCode), Int64(chord.modifiers[0].keyCode)])
     }
 
+    func testWindowDragReleasesInTheSameWindowAtLastDeliveredPointWhenCancelled() throws {
+        try startReading()
+        guard SkyLightSPI.shared.capability.isAvailable else { throw XCTSkip("Window event routing unavailable") }
+        let bounds = CGRect(x: 100, y: 100, width: 300, height: 240)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.orderOut(nil) }
+        let id = try XCTUnwrap(CGWindowID(exactly: window.windowNumber))
+        let countdown = Countdown(failingCall: 4)
+        XCTAssertThrowsError(try LockedUseActionScope.withValidator({ try countdown.check() }) {
+            try InputSimulation.dragTargeted(from: CGPoint(x: 140, y: 140), to: CGPoint(x: 280, y: 220),
+                                             pid: getpid(), window: (id, bounds))
+        })
+        var events: [CGEvent] = []
+        let until = Date().addingTimeInterval(0.3)
+        while let event = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp],
+                                          until: until, inMode: .default, dequeue: true) {
+            events.append(try XCTUnwrap(event.cgEvent))
+        }
+        XCTAssertEqual(events.first?.type, .leftMouseDown)
+        XCTAssertEqual(events.filter { $0.type == .leftMouseUp }.count, 1)
+        XCTAssertEqual(events.last?.type, .leftMouseUp)
+        let lastMove = try XCTUnwrap(events.last { $0.type == .leftMouseDragged })
+        XCTAssertEqual(events.last?.location, lastMove.location)
+        XCTAssertNotEqual(lastMove.location, CGPoint(x: 280, y: 220))
+        for event in events {
+            XCTAssertEqual(event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent), Int64(id))
+        }
+    }
+
     func testADragThatFailsPartwayReleasesTheButton() throws {
         try startReading()
         // Checks: move 1, press 2, first dragged step 3.

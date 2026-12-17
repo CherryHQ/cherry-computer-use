@@ -238,6 +238,22 @@ enum SkyClickDispatcher {
         }
     }
 
+    static func targetDrag(_ event: CGEvent, pid: pid_t, windowID: CGWindowID, bounds: CGRect, group: Int64) throws {
+        let spi = SkyLightSPI.shared
+        try spi.setIntegerField(event, field: EventField.clickGroupID, value: group)
+        let local = CGPoint(x: event.location.x - bounds.minX, y: event.location.y - bounds.minY)
+        try route(event, pid: pid, windowID: windowID, local: local, spi: spi)
+    }
+
+    private static func route(_ event: CGEvent, pid: pid_t, windowID: CGWindowID, local: CGPoint, spi: SkyLightSPI) throws {
+        let id = Int64(windowID)
+        try spi.setIntegerField(event, field: EventField.targetPID, value: Int64(pid))
+        try spi.setIntegerField(event, field: EventField.windowNumber, value: id)
+        try spi.setIntegerField(event, field: EventField.windowUnderPointer, value: id)
+        try spi.setIntegerField(event, field: EventField.handlingWindowUnderPointer, value: id)
+        try spi.setWindowLocation(event, point: local)
+    }
+
     private static func stamp(
         _ event: CGEvent,
         target: SkyClickTarget,
@@ -247,17 +263,12 @@ enum SkyClickDispatcher {
         clickGroupID: Int64,
         spi: SkyLightSPI
     ) throws {
-        let windowID = Int64(target.windowID)
         try spi.setIntegerField(event, field: EventField.gesturePhase, value: phase)
         try spi.setIntegerField(event, field: EventField.clickState, value: clickState)
         try spi.setIntegerField(event, field: EventField.buttonNumber, value: 0)
         try spi.setIntegerField(event, field: EventField.subtype, value: 3)
-        try spi.setIntegerField(event, field: EventField.targetPID, value: Int64(target.pid))
-        try spi.setIntegerField(event, field: EventField.windowNumber, value: windowID)
         try spi.setIntegerField(event, field: EventField.clickGroupID, value: clickGroupID)
-        try spi.setIntegerField(event, field: EventField.windowUnderPointer, value: windowID)
-        try spi.setIntegerField(event, field: EventField.handlingWindowUnderPointer, value: windowID)
-        try spi.setWindowLocation(event, point: windowPoint)
+        try route(event, pid: target.pid, windowID: target.windowID, local: windowPoint, spi: spi)
     }
 
 }

@@ -165,20 +165,47 @@ enum InputSimulation {
         Thread.sleep(forTimeInterval: 0.03)
     }
 
-    static func dragTargeted(from start: CGPoint, to end: CGPoint, pid: pid_t) throws {
-        guard let source = CGEventSource(stateID: .combinedSessionState) else {
+    static func dragTargeted(from start: CGPoint, to end: CGPoint, pid: pid_t, window: (CGWindowID, CGRect)? = nil, direct: Bool = false) throws {
+        guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw ComputerUseError.message("Failed to create targeted event source.")
         }
-        let release = try mouseRelease(source: source, point: start, button: .left, clickState: 1)
-        try postMouseEventToPid(type: .mouseMoved, source: source, point: start, button: .left, clickState: 1, pid: pid)
+        let group = Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)
+        func prepare(_ type: CGEventType, at point: CGPoint) throws -> CGEvent {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else {
+                throw ComputerUseError.message("Failed to prepare targeted drag")
+            }
+            event.flags = []
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            if let (id, bounds) = window, SkyLightSPI.shared.capability.isAvailable {
+                try SkyClickDispatcher.targetDrag(event, pid: pid, windowID: id, bounds: bounds, group: group)
+            }
+            return event
+        }
+        // Prepare each matching release before pressing. A cancelled drag must release at the
+        // last dispatched point, including its window-local coordinates.
+        let down = try prepare(.leftMouseDown, at: start)
+        var release = try prepare(.leftMouseUp, at: start)
+        let count = direct ? 1 : 10
+        let steps = try (1...count).map { step in
+            let fraction = CGFloat(step) / CGFloat(count)
+            let point = CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
+            return (try prepare(.leftMouseDragged, at: point), try prepare(.leftMouseUp, at: point))
+        }
+        if window == nil {
+            try postMouseEventToPid(type: .mouseMoved, source: source, point: start, button: .left, clickState: 1, pid: pid)
+        }
+        func post(_ event: CGEvent) throws {
+            try requireUsableComputerUseSession()
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            event.postToPid(pid)
+            Thread.sleep(forTimeInterval: 0.03)
+        }
         try withPressedMouseButton(press: {
-            try postMouseEventToPid(type: .leftMouseDown, source: source, point: start, button: .left, clickState: 1, pid: pid)
+            try post(down)
         }, release: { postPreparedRelease(release, pid: pid) }) {
-            for step in 1...10 {
-                let progress = CGFloat(step) / 10
-                let point = CGPoint(x: start.x + ((end.x - start.x) * progress), y: start.y + ((end.y - start.y) * progress))
-                try postMouseEventToPid(type: .leftMouseDragged, source: source, point: point, button: .left, clickState: 1, pid: pid)
-                release.location = point
+            for (movement, up) in steps {
+                try post(movement)
+                release = up
             }
         }
     }
