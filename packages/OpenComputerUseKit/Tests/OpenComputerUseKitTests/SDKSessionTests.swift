@@ -420,9 +420,11 @@ private final class InputGapBackend: SDKDesktopBackend, SDKInputGapProviding, @u
     private(set) var inputGap: SDKInputGap?
     var calls: [String] { lock.withLock { dispatched } }
 
-    init(wait: Int = 2000, firstAge: TimeInterval? = nil) throws {
+    init(wait: Int = 2000, firstAge: TimeInterval? = nil, protection: (any SDKTaskProtection)? = nil,
+         state: LockedUseSession.State = .unlocked) throws {
         self.firstAge = firstAge
-        inputGap = try SDKInputGap(["quietMs": 100, "maxWaitMs": wait]) { [weak self] in
+        inputGap = try SDKInputGap(["quietMs": 100, "maxWaitMs": wait],
+                                   launchProtection: protection, sessionState: { state }) { [weak self] in
             guard let self else { return .nan }
             let value = lock.withLock {
                 defer { self.firstAge = nil }
@@ -446,7 +448,56 @@ private final class InputGapBackend: SDKDesktopBackend, SDKInputGapProviding, @u
     }
 }
 
+private final class LaunchProtection: SDKTaskProtection, @unchecked Sendable {
+    var onAcquire: () throws -> Void = {}
+    func availability() -> [String: Any] { [:] }
+    func configure(enabled: Bool) throws {}
+    func close() throws {}
+    func perform(cancellation: SDKCancellation, _ body: () throws -> Any) throws -> Any {
+        try onAcquire()
+        return try body()
+    }
+}
+
 extension SDKSessionTests {
+    func testLockedLaunchAcquiresBeforeSamplingAndStillWaitsForQuiet() throws {
+        let protection = LaunchProtection()
+        let backend = try InputGapBackend(protection: protection, state: .locked)
+        backend.update(.nan)
+        protection.onAcquire = { [weak backend] in backend?.update(0) }
+        let h = try SessionHarness(desktop: backend)
+        try h.initialize()
+        try h.send("write", "perform")
+        XCTAssertEqual(errorCode(try h.receive()), "INPUT_ACTIVITY_UNKNOWN")
+        try h.send("launch", "resolveApp", ["query": "Fixture", "launch": true])
+        try h.send("read", "listWindows")
+        XCTAssertEqual(try h.receive()["id"] as? String, "read")
+        backend.update(1)
+        XCTAssertNotNil(try h.receive()["result"])
+        try h.finish()
+        XCTAssertEqual(backend.calls, ["listWindows", "resolveApp"])
+    }
+
+    func testLaunchRequiresOptInAndConfirmedLockBeforeAcquisition() throws {
+        let protection = LaunchProtection()
+        protection.onAcquire = { throw SDKDomainError("PERMISSION_REQUIRED", "Lease denied") }
+        for (state, optedIn, expected) in [
+            (LockedUseSession.State.locked, false, "INPUT_ACTIVITY_UNKNOWN"),
+            (.unavailable, true, "INPUT_ACTIVITY_UNKNOWN"),
+            (.unlocked, true, "INPUT_ACTIVITY_UNKNOWN"),
+            (.locked, true, "PERMISSION_REQUIRED")
+        ] {
+            let backend = try InputGapBackend(protection: optedIn ? protection : nil, state: state)
+            backend.update(.nan)
+            let h = try SessionHarness(desktop: backend)
+            try h.initialize()
+            try h.send("launch", "resolveApp", ["query": "Fixture"])
+            XCTAssertEqual(errorCode(try h.receive()), expected)
+            XCTAssertTrue(backend.calls.isEmpty)
+            try h.finish()
+        }
+    }
+
     func testBusyDesktopRejectsDisruptiveRequestsWithoutBlockingBackgroundReads() throws {
         let backend = try InputGapBackend(wait: 0)
         let h = try SessionHarness(desktop: backend)

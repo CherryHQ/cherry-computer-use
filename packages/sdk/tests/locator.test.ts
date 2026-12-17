@@ -408,6 +408,15 @@ test('window conditions require one fresh complete snapshot per sample and two s
   assert.equal(changed.status, 'unknown')
 })
 
+test('hidden web content cannot prove a control is absent', async () => {
+  const hidden = snapshot([])
+  hidden.tree = { status: 'unavailable', reason: { code: 'TARGET_UNAVAILABLE', message: 'Hidden' } }
+  const result = await verifyWindow(replay(hidden).client, target, [
+    { selector: { name: 'Loading' }, expect: { exists: false } }
+  ])
+  assert.equal(result.status, 'unknown')
+})
+
 test('window verification propagates denial, cancellation and wrong ownership, and rejects incomplete evidence', async () => {
   const { client, reads } = replay(snapshot([status('cherry'), status('ready', 'Results')], ['depth']))
   assert.equal((await verifyWindow(client, target, conditions)).status, 'unknown')

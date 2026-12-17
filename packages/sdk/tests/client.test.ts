@@ -868,12 +868,26 @@ test('only possible or applied effects notify peers, and failed cleanup disables
     else assert.ok(notice.status === 'observed' && notice.source === (effect === 'applied' ? 'otherController' : 'unknown'))
   }
   const frame = await a.getAppState(watched)
+  assert.equal(group.cleanupUnconfirmed.aborted, false)
   first.client.perform = async () => {
     throw new ComputerUseError('CLEANUP_FAILED', 'injected', { effect: 'possible', cleanup: 'unconfirmed' })
   }
   await assert.rejects(a.perform(clickFrom(frame.id)), hasCode('CLEANUP_FAILED'))
+  assert.equal(group.cleanupUnconfirmed.aborted, true)
   const fresh = await b.getAppState(watched)
   await assert.rejects(b.act(clickFrom(fresh.id)), { code: 'CLOSED', cleanup: 'unconfirmed' })
+})
+
+test('a runtime close notifies its group once even outside the coordinated wrapper', async t => {
+  const group = createDesktopCoordinator()
+  const { client } = await start(t, 'compact-shutdown-nonzero')
+  const member = await group.attach(client)
+  let notices = 0
+  group.cleanupUnconfirmed.addEventListener('abort', () => { notices++ })
+  await assert.rejects(client.close(), hasCode('CLEANUP_FAILED'))
+  await assert.rejects(member.close(), hasCode('CLEANUP_FAILED'))
+  assert.equal(notices, 1)
+  assert.equal(group.cleanupUnconfirmed.aborted, true)
 })
 
 test('only matching input interrupts an action, and confirmed completion wins the race', async t => {
@@ -959,6 +973,12 @@ test('a stopped session cannot return notices from an in-flight access check', a
   await member.stopAppSession({ appSessionId: 'control' })
   gate.resolve()
   await assert.rejects(pending, hasCode('APP_SESSION_STOPPED'))
+})
+
+test('failed startup cleanup takes precedence over missing input gap support', async t => {
+  const { connection, sessionId } = launch(t, 'shutdown-nonzero')
+  await assert.rejects(connectClient(connection, sessionId, {}, { inputGap: { quietMs: 100, maxWaitMs: 0 } }),
+    { code: 'CLEANUP_FAILED', cleanup: 'unconfirmed' })
 })
 
 test('input gap requires affirmative support even if a runtime accepts unknown task options', async t => {

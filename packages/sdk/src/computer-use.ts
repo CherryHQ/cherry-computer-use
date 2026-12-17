@@ -62,6 +62,7 @@ export async function connectClient(
   let compactAX: boolean | undefined
   let controlQueries: boolean | undefined
   let deliverySupported: boolean | undefined
+  let initialized = false
   try {
     if (taskOptions !== undefined) input(taskOptions, validators.validateTaskOptions)
     const task = structuredClone(taskOptions)
@@ -81,6 +82,7 @@ export async function connectClient(
         'Runtime does not support this private SDK session'
       )
     }
+    initialized = true
     if (task !== undefined) {
       const next = callBudget(options)
       const required = (['inputGap', 'pointerActivity'] as const).filter(name => task[name] !== undefined)
@@ -98,7 +100,10 @@ export async function connectClient(
   } catch (cause) {
     try {
       await connection.close()
-    } catch {}
+    } catch (cleanupError) {
+      // After handshake, a failed shutdown must prevent capability fallback to a second runtime.
+      if (initialized) throw cleanupError
+    }
     throw cause
   }
   async function getCapabilities(options: CallOptions = {}) {

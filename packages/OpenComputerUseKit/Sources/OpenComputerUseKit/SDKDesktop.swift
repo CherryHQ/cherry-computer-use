@@ -302,9 +302,9 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
             let pointer = try sdkBoolean(params["pointerActivity"], fallback: false)
             if params["pointerActivity"] != nil && !pointer { throw SDKDomainError("INVALID_ARGUMENT", "Expected pointerActivity to be true") }
             if pointer && !SDKPointerTap.permitted { throw SDKDomainError("PERMISSION_REQUIRED", "Pointer observation requires input monitoring and accessibility") }
-            let gap = try params["inputGap"].map { try SDKInputGap($0) }
             let lockedUse = try sdkBoolean(params["lockedUse"], fallback: false)
             if lockedUse && protection == nil { throw SDKDomainError("UNSUPPORTED_CAPABILITY", "Locked Use requires the signed app runtime") }
+            let gap = try params["inputGap"].map { try SDKInputGap($0, launchProtection: lockedUse ? protection : nil) }
             try protection?.configure(enabled: lockedUse)
             pointerEnabled = pointer
             inputGap = gap
@@ -483,7 +483,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         case let .secondaryAction(elementID, actionID):
             return try engine.performSecondaryAction(on: state, elementIndex: elementID, action: actionID)
         case let .scroll(elementID, direction, pages):
-            return try engine.performScroll(on: state, direction: direction, elementIndex: elementID ?? "0", pages: pages, pointerPath: action.pointerPath())
+            return try engine.performScroll(on: state, direction: direction, elementIndex: elementID, pages: pages, pointerPath: action.pointerPath())
         case let .drag(from, to):
             if action.pointerPath() == .appPost, let endpoint = control.webCDP, state.screenshotData != nil,
                let drag = try SnapshotBuilder.pageDrag(in: state,
@@ -590,7 +590,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
                       CFEqual(expected, actual) else { throw stale }
             }
         }
-        if action.usesCoordinates {
+        if action.requiresScreenshotGeometry(snapshot.state.observation) {
             guard snapshot.options["includeScreenshot"] as? Bool != false else { throw stale }
             guard let id = snapshot.state.targetWindowID, let bounds = snapshot.state.windowBounds,
                   let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
@@ -760,6 +760,25 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
                 "stopReason": result.stopReason ?? "complete", "visitedNodes": result.visitedNodes]
     }
 
+    static func snapshotTree(_ state: AppSnapshot, elements: [[String: Any]], compactAX: Bool) -> [String: Any] {
+        guard state.observation.includeAX else {
+            return ["status": "unavailable", "reason": ["code": "OBSERVATION_NOT_REQUESTED", "message": "Accessibility tree was not requested"]]
+        }
+        guard !state.webContentUnavailable else {
+            return ["status": "unavailable", "reason": ["code": "TARGET_UNAVAILABLE", "message": "The application is hiding its web content"]]
+        }
+        var tree: [String: Any] = ["status": "available", "elements": elements, "truncated": state.treeTruncation.sorted()]
+        if !compactAX {
+            tree["text"] = state.renderedText(style: .fullState)
+        } else if let focus = state.focusedElement {
+            let matches = state.elements.values.filter { record in
+                !record.isSyntheticText && record.element.map { CFEqual($0, focus) } == true
+            }
+            if matches.count == 1, let record = matches.first { tree["focusedElementId"] = String(record.index) }
+        }
+        return tree
+    }
+
     private func publishSnapshot(_ state: AppSnapshot, options: [String: Any], control: AppControl, since start: UInt64, compactAX: Bool = false) throws -> [String: Any] {
         let app = state.app
         let appID = control.appID
@@ -803,19 +822,7 @@ public final class MacOSSDKDesktop: SDKDesktopBackend, SDKInputGapProviding, @un
         } else {
             inputChannel = ["kind": "accessibility"]
         }
-        var tree: [String: Any] = ["status": "available", "elements": elements, "truncated": state.treeTruncation.sorted()]
-        if !state.observation.includeAX {
-            tree = ["status": "unavailable", "reason": ["code": "OBSERVATION_NOT_REQUESTED", "message": "Accessibility tree was not requested"]]
-        } else if !compactAX {
-            tree["text"] = state.renderedText(style: .fullState)
-        } else if state.webContentUnavailable {
-            tree = ["status": "unavailable", "reason": ["code": "TARGET_UNAVAILABLE", "message": "The application is hiding its web content"]]
-        } else if let focus = state.focusedElement {
-            let matches = state.elements.values.filter { record in
-                !record.isSyntheticText && record.element.map { CFEqual($0, focus) } == true
-            }
-            if matches.count == 1, let record = matches.first { tree["focusedElementId"] = String(record.index) }
-        }
+        let tree = Self.snapshotTree(state, elements: elements, compactAX: compactAX)
         var result: [String: Any] = [
             "id": snapshotID, "appSessionId": control.id, "app": app.sdkInfo(id: appID),
             "window": ["id": state.targetWindowID.map(String.init) ?? snapshotID, "title": state.windowTitle ?? ""],
@@ -937,10 +944,11 @@ struct SDKAction {
         case .drag, .typeText, .pressKey: return nil
         }
     }
-    var usesCoordinates: Bool {
+    func requiresScreenshotGeometry(_ observation: SnapshotObservationOptions) -> Bool {
         switch kind {
         case let .click(id, _, _, _): return id == nil
         case .drag: return true
+        case .scroll(nil, _, _): return !observation.includeAX
         default: return false
         }
     }

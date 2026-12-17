@@ -1023,12 +1023,23 @@ public final class ComputerUseService {
         return normalized
     }
 
+    func scrollTarget(in snapshot: AppSnapshot, elementID: String?) throws -> ElementRecord {
+        // A screenshot retains the validated window but deliberately publishes no element IDs.
+        if elementID == nil, !snapshot.observation.includeAX, snapshot.observation.includeScreenshot,
+           snapshot.screenshotData != nil, snapshot.targetWindowID != nil,
+           let window = snapshot.windowElement, let bounds = snapshot.windowBounds, !bounds.isEmpty {
+            return ElementRecord(index: 0, identifier: nil, element: window,
+                                 localFrame: CGRect(origin: .zero, size: bounds.size), rawActions: [], prettyActions: [])
+        }
+        return try lookupElement(snapshot: snapshot, index: elementID ?? "0")
+    }
+
     @discardableResult
-    func performScroll(on snapshot: AppSnapshot, direction: String, elementIndex: String, pages: Double,
+    func performScroll(on snapshot: AppSnapshot, direction: String, elementIndex: String?, pages: Double,
                        pointerPath: DragDeliveryPath = dragDeliveryPath(environment: ProcessInfo.processInfo.environment)) throws -> InputDelivery {
         let normalized = try validatedScrollDirection(direction, pages: pages)
 
-        let record = try lookupElement(snapshot: snapshot, index: elementIndex)
+        let record = try scrollTarget(in: snapshot, elementID: elementIndex)
 
         if snapshot.mode == .fixture {
             guard let identifier = record.identifier else {
@@ -1056,14 +1067,14 @@ public final class ComputerUseService {
         try requireUsableComputerUseSession()
         if context?.reveal(pages: pages) == true { return .accessibility }
         guard let point = try globalPoint(for: record, snapshot: snapshot) else {
-            throw ComputerUseError.stateUnavailable("element \(elementIndex) has no scrollable frame")
+            throw ComputerUseError.stateUnavailable("element \(record.index) has no scrollable frame")
         }
         try performScrollEvent(
             path: pointerPath,
             at: point,
             direction: normalized,
             pages: pages,
-            targetDescription: "element_index=\(elementIndex)",
+            targetDescription: "element_index=\(record.index)",
             snapshot: snapshot
         )
         guard context?.hasMoved() == true else {

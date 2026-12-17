@@ -58,6 +58,45 @@ final class SDKDesktopInputTests: XCTestCase {
         }
     }
 
+    private func windowSnapshot() -> AppSnapshot {
+        AppSnapshot(
+            app: RunningAppDescriptor(name: "Test", bundleIdentifier: nil, pid: getpid(), runningApplication: .current),
+            windowTitle: nil, windowBounds: CGRect(x: 300, y: 150, width: 200, height: 120),
+            targetWindowID: 17, targetWindowLayer: 0, screenshotData: Data([1]),
+            mode: .accessibility, treeLines: [], focusedSummary: nil, focusedElement: nil,
+            selectedText: nil, windowElement: AXUIElementCreateApplication(getpid()), elements: [:]
+        )
+    }
+
+    func testHiddenWebContentCannotPublishCompleteTree() throws {
+        var state = windowSnapshot()
+        state.webContentUnavailable = true
+        for compact in [false, true] {
+            let tree = MacOSSDKDesktop.snapshotTree(state, elements: [], compactAX: compact)
+            XCTAssertEqual(tree["status"] as? String, "unavailable")
+            XCTAssertEqual((tree["reason"] as? [String: String])?["code"], "TARGET_UNAVAILABLE")
+        }
+        state.observation.includeAX = false
+        let omitted = MacOSSDKDesktop.snapshotTree(state, elements: [], compactAX: false)
+        XCTAssertEqual((omitted["reason"] as? [String: String])?["code"], "OBSERVATION_NOT_REQUESTED")
+    }
+
+    func testScreenshotOnlyScrollUsesBoundWindowWithoutRevivingElementIDs() throws {
+        let service = ComputerUseService()
+        var state = windowSnapshot()
+        let action = try SDKAction(["type": "scroll", "appSessionId": "app", "snapshotId": "shot",
+                                    "direction": "down", "pages": 1])
+        XCTAssertFalse(action.requiresScreenshotGeometry(state.observation))
+        XCTAssertThrowsError(try service.scrollTarget(in: state, elementID: nil))
+        state.observation.includeAX = false
+        XCTAssertTrue(action.requiresScreenshotGeometry(state.observation))
+        let target = try service.scrollTarget(in: state, elementID: action.elementID)
+        XCTAssertTrue(CFEqual(try XCTUnwrap(target.element), try XCTUnwrap(state.windowElement)))
+        XCTAssertEqual(target.localFrame, CGRect(x: 0, y: 0, width: 200, height: 120))
+        XCTAssertThrowsError(try service.scrollTarget(in: state, elementID: "0"))
+        XCTAssertTrue(state.elements.isEmpty)
+    }
+
     private func record(role: String, settable: Bool, synthetic: Bool = false) -> ElementRecord {
         ElementRecord(index: 7, identifier: nil, element: nil,
                       localFrame: CGRect(x: 10, y: 20, width: 300, height: 40), role: role,
