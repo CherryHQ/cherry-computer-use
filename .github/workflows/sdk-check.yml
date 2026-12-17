@@ -73,13 +73,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2025, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+        os:
+          # Only trusted main builds may run on the signing host.
+          - >-
+            ${{ github.repository == 'CherryHQ/cherry-computer-use' &&
+                github.ref == 'refs/heads/main' &&
+                (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+                'mac-studio' || 'macos-26' }}
+          - windows-2025
+          - ubuntu-24.04
+    runs-on: >-
+      ${{ matrix.os == 'mac-studio' &&
+          fromJSON('["self-hosted", "macOS", "ARM64", "release"]') || matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
+      - name: Verify Mac Studio before checkout
+        if: matrix.os == 'mac-studio' && runner.name != 'mac-studio'
+        run: |
+          echo "::error::The main macOS SDK check requires the mac-studio runner."
+          exit 1
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
