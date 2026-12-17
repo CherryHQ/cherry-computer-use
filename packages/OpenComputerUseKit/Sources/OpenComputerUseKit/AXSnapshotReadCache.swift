@@ -22,9 +22,15 @@ final class AXSnapshotReadCache: NSObject {
     static let key = "OpenComputerUse.AXSnapshotReadCache"
     static var current: AXSnapshotReadCache? { Thread.current.threadDictionary[key] as? AXSnapshotReadCache }
     private var attributes: [ElementKey: [String: Attribute]] = [:]
-    private var prefetched: Set<ElementKey> = []
     private var actions: [ElementKey: [String]] = [:]
     private var settable: [ElementKey: [String: Bool]] = [:]
+    private var batches = 0, singles = 0, actionReads = 0, writableReads = 0
+
+    private func logReads() {
+        guard TimingLog.enabled else { return }
+        fputs("[open-computer-use] AX walk batches=\(batches) singles=\(singles) actions=\(actionReads) writable=\(writableReads)\n", stderr)
+    }
+
     let batch: (AXUIElement) -> [String: Attribute]
     let single: (AXUIElement, String) -> (AXError, CFTypeRef?)
     let readActions: (AXUIElement) -> (AXError, [String]?)
@@ -41,6 +47,7 @@ final class AXSnapshotReadCache: NSObject {
     static func withSnapshot<T>(_ body: () throws -> T) rethrows -> T {
         let cache = ProcessInfo.processInfo.environment["OPEN_COMPUTER_USE_DISABLE_AX_READ_CACHE"] == "1"
             ? nil : AXSnapshotReadCache()
+        defer { cache?.logReads() }
         return try withCache(cache, body)
     }
 
@@ -54,10 +61,17 @@ final class AXSnapshotReadCache: NSObject {
 
     func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         let key = ElementKey(element: element)
-        if prefetched.insert(key).inserted { attributes[key] = batch(element) }
-        if (name == "AXValue" || name == "AXSelectedText"),
-           isSecureTextField(subrole: value(element, "AXSubrole") as? String) { return nil }
+        if attributes[key] == nil {
+            batches += 1
+            attributes[key] = batch(element)
+        }
+        if name == "AXValue" || name == "AXSelectedText" {
+            let subrole = value(element, "AXSubrole") as? String
+            // A transient subrole failure is not evidence that this field is safe to read.
+            guard attributes[key]?["AXSubrole"] != nil, !isSecureTextField(subrole: subrole) else { return nil }
+        }
         if let cached = attributes[key]?[name] { return cached.value }
+        singles += 1
         let (error, value) = single(element, name)
         if error == .success, let value { attributes[key, default: [:]][name] = .value(value); return value }
         if error == .attributeUnsupported || error == .noValue { attributes[key, default: [:]][name] = .absent }
@@ -67,6 +81,7 @@ final class AXSnapshotReadCache: NSObject {
     func actionNames(_ element: AXUIElement) -> [String]? {
         let key = ElementKey(element: element)
         if let cached = actions[key] { return cached }
+        actionReads += 1
         let (error, raw) = readActions(element)
         if error == .success { let names = raw ?? []; actions[key] = names; return names }
         return nil
@@ -75,6 +90,7 @@ final class AXSnapshotReadCache: NSObject {
     func isSettable(_ element: AXUIElement, _ name: String) -> Bool {
         let key = ElementKey(element: element)
         if let cached = settable[key]?[name] { return cached }
+        writableReads += 1
         let (error, flag) = readSettable(element, name)
         let result = error == .success && flag
         if error == .success || error == .attributeUnsupported { settable[key, default: [:]][name] = result }
@@ -106,6 +122,10 @@ final class AXSnapshotReadCache: NSObject {
     }
 
     private static func readBatch(_ element: AXUIElement) -> [String: Attribute] {
+        readAttributes(element, names: names)
+    }
+
+    fileprivate static func readAttributes(_ element: AXUIElement, names: [String]) -> [String: Attribute] {
         var values: CFArray?
         let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(), &values)
         guard error == .success, let raw = values as? [AnyObject] else { return [:] }
@@ -124,5 +144,21 @@ final class AXSnapshotReadCache: NSObject {
             } else if !(value is NSNull) { result[name] = .value(value) }
         }
         return result
+    }
+}
+
+/// Scope these references to one observation. Unavailable attributes keep the single-read fallback.
+struct AXApplicationRead {
+    private let attributes: [String: AXSnapshotReadCache.Attribute]
+
+    init(_ app: AXUIElement) {
+        attributes = AXSnapshotReadCache.readAttributes(app, names: ["AXWindows", "AXFocusedWindow", "AXFocusedUIElement", "AXMenuBar"])
+    }
+
+    var windows: [AXUIElement]? { attributes["AXWindows"]?.value as? [AXUIElement] }
+
+    func element(_ name: String) -> AXUIElement? {
+        guard let value = attributes[name]?.value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
 }

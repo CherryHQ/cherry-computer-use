@@ -3,6 +3,20 @@ import XCTest
 @testable import OpenComputerUseKit
 
 final class AXSnapshotReadCacheTests: XCTestCase {
+    func testInitializationRetriesFailureAndResetsForMissingTreeOrNewSession() {
+        let session = AXInitialization()
+        var calls = 0
+        func enable() -> Bool { calls += 1; return calls > 1 }
+        XCTAssertFalse(session.prepare(enable))
+        XCTAssertTrue(session.prepare(enable))
+        XCTAssertTrue(session.prepare(enable))
+        XCTAssertEqual(calls, 2)
+        session.invalidate()
+        XCTAssertTrue(session.prepare(enable))
+        XCTAssertTrue(AXInitialization().prepare(enable))
+        XCTAssertEqual(calls, 4)
+    }
+
     func testPasswordReadsStopBeforeValueOrSelectionRequest() {
         XCTAssertFalse(AXSnapshotReadCache.names.contains("AXValue"))
         XCTAssertFalse(AXSnapshotReadCache.names.contains("AXSelectedText"))
@@ -17,6 +31,21 @@ final class AXSnapshotReadCacheTests: XCTestCase {
         XCTAssertNil(cache.value(element, "AXValue"))
         XCTAssertNil(cache.value(element, "AXSelectedText"))
         XCTAssertTrue(reads.isEmpty)
+    }
+
+    func testTransientSubroleFailureDoesNotAllowReadingAPassword() {
+        let field = AXUIElementCreateApplication(120999)
+        var reads: [String] = []
+        let cache = AXSnapshotReadCache(batch: { _ in [:] }, single: { _, name in
+            reads.append(name)
+            if name == "AXSubrole" {
+                return reads.count == 1 ? (.cannotComplete, nil) : (.success, "AXSecureTextField" as CFString)
+            }
+            return (.success, "secret" as CFString)
+        })
+        XCTAssertNil(cache.value(field, "AXValue"))
+        XCTAssertNil(cache.value(field, "AXSelectedText"))
+        XCTAssertEqual(reads, ["AXSubrole", "AXSubrole"])
     }
 
     func testEqualAXReferencesShareTheBatchAndAbsentValuesDoNotRefetch() {

@@ -26,6 +26,8 @@ final class AXSemanticRenderingTests: XCTestCase {
 
     private final class Fixture {
         var nodes: [Int: Node] = [:]
+        var observed = Set<Int>()
+        var writableProbes = Set<Int>()
         init() {
             let window = add(0, role: "AXWindow", title: "Semantic fixture")
             window.attributes["AXSubrole"] = "AXStandardWindow" as CFString
@@ -49,19 +51,21 @@ final class AXSemanticRenderingTests: XCTestCase {
         func node(_ element: AXUIElement) -> Node {
             nodes.values.first { CFEqual($0.element, element) }!
         }
-        func render(focused: Int? = nil, limits: AccessibilityTreeLimits = .defaults) -> (lines: [String], records: [Int: ElementRecord]) {
+        func render(focused: Int? = nil, limits: AccessibilityTreeLimits = .defaults, includeText: Bool = true) -> (lines: [String], records: [Int: ElementRecord]) {
             let cache = AXSnapshotReadCache(batch: { element in
                 let node = self.node(element)
+                self.observed.insert(node.id)
                 var values = node.attributes.mapValues { AXSnapshotReadCache.Attribute.value($0) }
                 values["AXChildren"] = .value(node.children.map { self.nodes[$0]!.element } as CFArray)
                 return values
             }, single: { _, _ in (.attributeUnsupported, nil) }, actions: { element in
                 (.success, self.node(element).actions)
             }, settable: { element, attribute in
-                (.success, attribute == "AXValue" && self.node(element).settable)
+                self.writableProbes.insert(self.node(element).id)
+                return (.success, attribute == "AXValue" && self.node(element).settable)
             })
             return AXSnapshotReadCache.withCache(cache) {
-                renderAXSemanticFixture(root: nodes[0]!.element, focused: focused.flatMap { nodes[$0]?.element }, limits: limits)
+                renderAXSemanticFixture(root: nodes[0]!.element, focused: focused.flatMap { nodes[$0]?.element }, limits: limits, includeText: includeText)
             }
         }
         func index(_ logicalID: Int, in records: [Int: ElementRecord]) -> Int? {
@@ -125,6 +129,39 @@ final class AXSemanticRenderingTests: XCTestCase {
                 }
             }
             if ["selected", "expanded", "disabled"].contains(name) { XCTAssertTrue(text.contains(name), name) }
+        }
+    }
+
+    func testMenuBarLeafDoesNotReadOrSpendBudgetOnHiddenMenu() {
+        let fixture = Fixture()
+        let item = fixture.add(5, role: "AXMenuBarItem", title: "File")
+        item.children = [6]
+        fixture.add(6, role: "AXMenu", title: "Hidden").children = [7]
+        fixture.add(7, role: "AXMenuItem", title: "New")
+        fixture.nodes[2]!.children.append(5)
+        let result = fixture.render()
+        XCTAssertNotNil(fixture.index(5, in: result.records))
+        XCTAssertTrue(fixture.observed.isDisjoint(with: [6, 7]))
+        fixture.nodes[2]!.children = [6]
+        XCTAssertNotNil(fixture.index(7, in: fixture.render().records))
+    }
+
+    func testStructuredReadPreservesActionTargetsWithoutTextFormatting() {
+        let fixture = Fixture()
+        let full = fixture.render(focused: 4)
+        fixture.writableProbes.removeAll()
+        let compact = fixture.render(focused: 4, includeText: false)
+        XCTAssertTrue(compact.lines.isEmpty)
+        XCTAssertFalse(fixture.writableProbes.contains(3))
+        XCTAssertTrue(fixture.writableProbes.contains(4))
+        XCTAssertEqual(full.records.keys.sorted(), compact.records.keys.sorted())
+        for (index, record) in full.records {
+            let other = compact.records[index]
+            XCTAssertEqual(other?.identity, record.identity)
+            XCTAssertEqual(other?.name, record.name)
+            XCTAssertEqual(other?.value, record.value)
+            XCTAssertEqual(other?.parentIndex, record.parentIndex)
+            XCTAssertEqual(other?.sdkActions, record.sdkActions)
         }
     }
 
