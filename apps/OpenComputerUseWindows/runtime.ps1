@@ -720,13 +720,42 @@ function Send-MouseClick([IntPtr]$hwnd, [int]$screenX, [int]$screenY, [string]$b
     }
 }
 
+function Test-SliderDrag([IntPtr]$hwnd, [int]$fromX, [int]$fromY, [int]$toX, [int]$toY) {
+    try {
+        $root = Get-MainElement $null $hwnd
+        $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Slider)
+        $match = $false
+        foreach ($slider in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $filter)) {
+            $rect = $slider.Current.BoundingRectangle
+            if ($slider.Current.IsOffscreen -or -not $slider.Current.IsEnabled -or $rect.IsEmpty) { continue }
+            if ($rect.Contains($fromX, $fromY) -and $rect.Contains($toX, $toY)) {
+                if ($match) { return $false }
+                $match = $true
+            }
+        }
+        return $match
+    } catch {
+        return $false
+    }
+}
+
 function Send-Drag([IntPtr]$hwnd, [int]$fromX, [int]$fromY, [int]$toX, [int]$toY) {
     $inputWindow = Get-InputWindowHandle $hwnd
-    if ($inputWindow -ne $hwnd) {
+    $slider = Test-SliderDrag $hwnd $fromX $fromY $toX $toY
+    $chromiumSlider = $slider -and [OCUWin32]::ClassNameOf($hwnd) -like 'Chrome_WidgetWin*' -and
+        [OCUWin32]::OwnerProcessOf($inputWindow) -eq [OCUWin32]::OwnerProcessOf($hwnd)
+    if ($inputWindow -ne $hwnd -and -not $chromiumSlider) {
         $script:sdkCode = 'UNSUPPORTED_CAPABILITY'
         throw "Dragging cannot be delivered to this hosted application while it is in the background; bring the window to the foreground and retry"
     }
-    $dragWindow = [OCUWin32]::ClickTarget($hwnd, $fromX, $fromY)
+    $dragRoot = $hwnd
+    if ($inputWindow -ne $hwnd) {
+        if (-not [OCUWin32]::IsChild($hwnd, $inputWindow) -or -not [OCUWin32]::IsWindowEnabled($hwnd)) {
+            throw "Slider input window changed"
+        }
+        $dragRoot = $inputWindow
+    }
+    $dragWindow = [OCUWin32]::ClickTarget($dragRoot, $fromX, $fromY)
     if ($dragWindow -eq [IntPtr]::Zero) { throw "Drag start is not inside a usable child window" }
     Assert-WindowResponds $dragWindow 'drag target'
     $start = New-Object OCUWin32+POINT
@@ -738,7 +767,11 @@ function Send-Drag([IntPtr]$hwnd, [int]$fromX, [int]$fromY, [int]$toX, [int]$toY
     $end.Y = $toY
     if (-not [OCUWin32]::ScreenToClient($dragWindow, [ref]$end)) { throw "Drag end changed" }
 
-    $steps = 12
+    if ($slider -and [OCUWin32]::ClickTarget($dragRoot, $toX, $toY) -ne $dragWindow) {
+        if ($dragRoot -ne $hwnd) { throw "Slider endpoints have different input windows" }
+        $slider = $false
+    }
+    $steps = if ($slider) { 1 } else { 12 }
     $startParam = ConvertTo-LParam $start.X $start.Y
     Assert-OperationActive
     if (-not [OCUWin32]::PostMessage($dragWindow, $WM_MOUSEMOVE, [IntPtr]::Zero, $startParam)) { throw "Drag start failed" }
@@ -752,7 +785,7 @@ function Send-Drag([IntPtr]$hwnd, [int]$fromX, [int]$fromY, [int]$toX, [int]$toY
             $y = [int][math]::Round($start.Y + (($end.Y - $start.Y) * $i / $steps))
             $lastParam = ConvertTo-LParam $x $y
             if (-not [OCUWin32]::PostMessage($dragWindow, $WM_MOUSEMOVE, [IntPtr]1, $lastParam)) { throw "Drag movement failed" }
-            Start-Sleep -Milliseconds 20
+            if (-not $slider) { Start-Sleep -Milliseconds 20 }
         }
     } finally {
         if (-not [OCUWin32]::PostMessage($dragWindow, $WM_LBUTTONUP, [IntPtr]::Zero, $lastParam)) { throw "Drag release failed" }

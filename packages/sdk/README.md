@@ -459,6 +459,13 @@ Await an action before issuing another observation of the same window.
 Windows reports `accessibility` for UI Automation, `appPost` for window messages
 and `page` for CDP. Linux reports `accessibility` for AT-SPI, `global` for shared
 pointer or keyboard input and `page` for CDP.
+Windows and Linux SDK drags can use an existing loopback CDP endpoint when
+one application window has one matching page filling the screenshot. The
+runtime checks the browser PID, page, URL, viewport and scale before pressing.
+After a page drag fails, observe again before deciding whether to retry.
+Set `OPEN_COMPUTER_USE_DISABLE_CDP=1` to keep input on native paths.
+Linux global pointer actions still require `allowGlobalInput: true`.
+
 On macOS the final channel can be `accessibility`, `appPost` (targeted events),
 `global`, `skyKey`, `page` (CDP), or `fixture`. A global pointer event requires
 both `allowGlobalInput: true` on that action and the process setting

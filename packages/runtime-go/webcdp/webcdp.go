@@ -2,8 +2,7 @@
 //
 // It is platform neutral on purpose: the driver that owns an application supplies its process ID and
 // window title, this package finds the DevTools endpoint, picks the matching page target and sends
-// input through it. Every failure means "fall back to the platform accessibility path", never "the
-// action succeeded but did nothing".
+// input through it. Never replay gestures after a possible dispatch.
 package webcdp
 
 import (
@@ -195,8 +194,10 @@ func SelectTarget(targets []Target, windowTitle string) *Target {
 // Endpoint is a page target that was resolved while observing an application. Callers resolve it once
 // per observation instead of probing whether input works.
 type Endpoint struct {
-	Port   int
-	Target Target
+	Port       int
+	Target     Target
+	singlePage bool
+	pid        int
 }
 
 // Resolve finds the DevTools endpoint and the page target of an application window.
@@ -213,7 +214,7 @@ func Resolve(ctx context.Context, pid int, windowTitle string) (*Endpoint, error
 	if target == nil {
 		return nil, ErrUnavailable
 	}
-	return &Endpoint{Port: port, Target: *target}, nil
+	return &Endpoint{Port: port, Target: *target, pid: pid, singlePage: singlePage(targets, *target) && target.Title == windowTitle}, nil
 }
 
 // Input delivers text and key input to one application. Endpoint is normally resolved during

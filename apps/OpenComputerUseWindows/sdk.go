@@ -137,6 +137,7 @@ func (d *windowsDesktop) Observe(ctx context.Context, target sdk.Target, options
 	// DevTools page titles cannot identify a particular HWND in a multi-window process.
 	if result.WindowCount == 1 {
 		native.Endpoint = resolveWebInput(ctx, result.Target)
+		result.Observation.BindPageDrag(ctx, native.Endpoint)
 	}
 	result.Observation.Native = native
 	return result.Observation, nil
@@ -156,6 +157,16 @@ func (d *windowsDesktop) ActWithDelivery(ctx context.Context, sdkTarget sdk.Targ
 	native := observation.Native.(windowsObservation)
 	// Web content in Chromium and Electron takes input through the page, not through window messages.
 	// The endpoint was resolved while observing, so this path never sends input to find out.
+	if action.Type == "drag" && observation.PageDrag != nil {
+		var unique bool
+		if err := d.run(ctx, map[string]any{"method": "validatePageTarget", "target": native.Target, "bounds": native.Bounds}, &unique); err != nil {
+			return "", err
+		}
+		if !unique {
+			return "", sdk.Error("STALE_SNAPSHOT", "Page window changed since observation")
+		}
+		return observation.DragPage(ctx, action)
+	}
 	if native.Endpoint != nil && element == nil && (action.Type == "typeText" || action.Type == "pressKey") {
 		var unique bool
 		if err := d.run(ctx, map[string]any{"method": "validatePageTarget", "target": native.Target}, &unique); err != nil {

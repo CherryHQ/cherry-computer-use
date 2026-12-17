@@ -77,7 +77,7 @@ type Capturer interface {
 type Injector interface {
 	WindowRect(ctx context.Context, target Target) (Rect, error)
 	PointerClick(ctx context.Context, target Target, point Point, button byte, count int) error
-	Drag(ctx context.Context, target Target, from, to Point) error
+	Drag(ctx context.Context, target Target, from, to Point, slider bool) error
 	PressKey(ctx context.Context, target Target, key string) error
 	TypeKeys(ctx context.Context, target Target, text string) error
 	PageScroll(ctx context.Context, target Target, direction string, pages float64) error

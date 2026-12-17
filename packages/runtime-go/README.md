@@ -12,6 +12,13 @@ its global-input actions require `allowGlobalInput`, and Wayland keys also its
 `getPermissionStatus` and `requestPermissions`; others report no permissions. Drivers keep
 native references outside wire data.
 
+When a screenshot maps unambiguously to a single Chromium page, the SDK
+can route a drag through the existing webcdp channel. The snapshot keeps
+the page identity and CSS geometry private. A change detected at dispatch
+rejects the action without global input fallback. Native slider drags use
+one move when UIA or AT-SPI confirms both points on the same slider.
+Other native drags keep their intermediate moves.
+
 `WindowDriver` provides session-scoped enumeration and explicit targeting.
 [Control queries](control_query.go) filter one frame before transmission.
 Only one complete, unique result can be acted on. Compact observations retain
@@ -20,7 +27,7 @@ the completed channel. [Input gaps](input_gap.go) park one disruptive request
 while continuing to service reads and cancellation. The guard needs a Windows
 input session or an X11 idle counter. Wayland rejects it.
 
-`webcdp` (subpackage) delivers text and key input to Chromium and Electron pages over the Chrome
+`webcdp` (subpackage) delivers text, key and drag input to Chromium and Electron pages over the Chrome
 DevTools Protocol. It is platform neutral by design: the platform driver supplies the process ID and
 window title, the package finds the endpoint (`--remote-debugging-port` or `DevToolsActivePort` inside
 `--user-data-dir`), selects the matching page target and sends `Input.insertText` /
@@ -30,7 +37,7 @@ never send input to find out whether input works. Text is read back to confirm d
 it and the caller must not retry through another channel. The WebSocket client is a
 small RFC 6455 implementation, so this module keeps zero third-party dependencies.
 `OPEN_COMPUTER_USE_DISABLE_CDP=1` turns the channel off. Windows and Linux drivers use it for
-`typeText`/`pressKey` without an element target; the macOS Swift runtime mirrors the same contract
+eligible screenshot drags and `typeText`/`pressKey` without an element target. The macOS Swift runtime implements its page channel
 in `packages/OpenComputerUseKit/Sources/OpenComputerUseKit/WebCDPInput.swift` and shares the same test vectors.
 
 `ApplicationDriver` adds side-effect-free installed identity lookup and native

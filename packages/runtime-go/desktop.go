@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/CherryHQ/cherry-computer-use/packages/runtime-go/webcdp"
 )
 
 type DomainError struct {
@@ -133,10 +135,11 @@ func UnavailableInputChannel(code, message string) InputChannel {
 }
 
 type Observation struct {
-	Window     Window  `json:"window"`
-	Tree       Tree    `json:"tree"`
-	Screenshot Capture `json:"screenshot"`
-	Native     any     `json:"-"`
+	PageDrag   *webcdp.DragTarget `json:"-"`
+	Window     Window             `json:"window"`
+	Tree       Tree               `json:"tree"`
+	Screenshot Capture            `json:"screenshot"`
+	Native     any                `json:"-"`
 }
 
 type Snapshot struct {

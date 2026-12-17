@@ -403,8 +403,44 @@ func (e *Engine) PointerClick(ctx context.Context, target GlobalTarget, point Po
 }
 
 func (e *Engine) Drag(ctx context.Context, target GlobalTarget, from, to Point) error {
+	return e.drag(ctx, target, from, to, false)
+}
+
+func spansSlider(node Node, from, to Point) bool {
+	r := node.Extents
+	if node.Role != "slider" || r == nil {
+		return false
+	}
+	inside := func(p Point) bool { return p.X >= r.X && p.X < r.X+r.Width && p.Y >= r.Y && p.Y < r.Y+r.Height }
+	return inside(from) && inside(to)
+}
+
+// DragObserved shortens motion only for a unique slider still covering both points.
+func (e *Engine) DragObserved(ctx context.Context, target GlobalTarget, obs Observation, from, to Point) error {
+	var candidate *Node
+	for i := range obs.Nodes {
+		if spansSlider(obs.Nodes[i], from, to) {
+			if candidate != nil {
+				return e.Drag(ctx, target, from, to)
+			}
+			candidate = &obs.Nodes[i]
+		}
+	}
+	if candidate != nil {
+		current, err := e.Revalidate(ctx, obs.Window, *candidate)
+		if err != nil {
+			return err
+		}
+		if !spansSlider(current, from, to) {
+			return fail("STALE_SNAPSHOT", "Slider moved since observation")
+		}
+	}
+	return e.drag(ctx, target, from, to, candidate != nil)
+}
+
+func (e *Engine) drag(ctx context.Context, target GlobalTarget, from, to Point, slider bool) error {
 	if e.x11Input(ctx, target) {
-		return e.injector().Drag(ctx, target.native(), from, to)
+		return e.injector().Drag(ctx, target.native(), from, to, slider)
 	}
 	if helper, route := e.assisted(ctx); route != "" {
 		return e.granted(ctx, func() error { return helper.TargetedDrag(ctx, route, target.native(), from, to) })
@@ -417,14 +453,19 @@ func (e *Engine) Drag(ctx context.Context, target GlobalTarget, from, to Point) 
 		return possibly(err)
 	}
 	// Intermediate motion lets the application see a drag rather than a jump.
-	const steps = 10
+	steps := 10
+	if slider {
+		steps = 1
+	}
 	for i := 1; i <= steps; i++ {
-		point := Point{X: from.X + (to.X-from.X)*float64(i)/steps, Y: from.Y + (to.Y-from.Y)*float64(i)/steps}
+		point := Point{X: from.X + (to.X-from.X)*float64(i)/float64(steps), Y: from.Y + (to.Y-from.Y)*float64(i)/float64(steps)}
 		if err := pointer.PointerMove(ctx, point); err != nil {
 			_ = pointer.PointerRelease(context.WithoutCancel(ctx), "left")
 			return possibly(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !slider {
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	if err := pointer.PointerRelease(ctx, "left"); err != nil {
 		return possibly(err)

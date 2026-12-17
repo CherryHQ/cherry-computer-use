@@ -282,9 +282,16 @@ try {
                 ForEach-Object { Get-SDKWindowInfo $_ $operation.appSessionId })
         }
         'validatePageTarget' {
-            $null = Resolve-SDKTarget $operation.target
+            $process = Resolve-SDKTarget $operation.target
             $windows = @(Get-SDKAppWindows $operation.target)
             $result = ($windows.Count -eq 1 -and $windows[0].hwnd -eq $operation.target.hwnd)
+            if ($result -and $null -ne $operation.bounds) {
+                Assert-InputAllowed $process
+                $bounds = Get-WindowRectFrame ([IntPtr][long]$operation.target.hwnd)
+                foreach ($key in @('x', 'y', 'width', 'height')) {
+                    if ($null -eq $bounds -or $bounds.$key -ne $operation.bounds.$key) { $result = $false }
+                }
+            }
         }
         'observe' { $result = Observe-SDK $operation.target $operation.options }
         'act' { $result = Invoke-SDKAction $operation }

@@ -305,6 +305,7 @@ func (d *linuxDesktop) Observe(ctx context.Context, target sdkruntime.Target, op
 		tree = sdkruntime.Tree{Status: "unavailable", Reason: &sdkruntime.Reason{Code: "OBSERVATION_NOT_REQUESTED", Message: "Accessibility tree was not requested"}}
 	}
 	observation := sdkruntime.Observation{Window: linuxWindowInfo(options.AppSessionID, window), Tree: tree, Native: native}
+
 	if options.IncludeScreenshot != nil && !*options.IncludeScreenshot {
 		observation.Screenshot = sdkruntime.Capture{Status: "unavailable", Reason: &sdkruntime.Reason{Code: "CAPTURE_NOT_REQUESTED", Message: "Screenshot was not requested"}}
 		return observation, nil
@@ -321,6 +322,7 @@ func (d *linuxDesktop) Observe(ctx context.Context, target sdkruntime.Target, op
 	} else {
 		observation.Screenshot = sdkruntime.Capture{Status: "available", Image: &sdkruntime.Image{MimeType: "image/png", Width: capture.Width, Height: capture.Height, DataBase64: base64.StdEncoding.EncodeToString(capture.PNG)}}
 	}
+	observation.BindPageDrag(ctx, d.cdpEndpoint(target.Key))
 	return observation, nil
 }
 
@@ -359,6 +361,16 @@ func (d *linuxDesktop) Act(ctx context.Context, sdkTarget sdkruntime.Target, obs
 
 func (d *linuxDesktop) ActWithDelivery(ctx context.Context, sdkTarget sdkruntime.Target, observation sdkruntime.Observation, element *sdkruntime.Element, action sdkruntime.Action) (string, error) {
 	native := observation.Native.(desktop.Observation)
+	if action.Type == "drag" && observation.PageDrag != nil {
+		windows, err := d.engine.Windows(ctx, native.App)
+		if err != nil {
+			return "", sdkError(err)
+		}
+		if len(windows) != 1 || !uniqueLinuxWindowTitle(windows, native.Window) {
+			return "", sdkruntime.Error("STALE_SNAPSHOT", "Page window changed since observation")
+		}
+		return observation.DragPage(ctx, action)
+	}
 	// Chromium and Electron pages take text and keys through the page, which needs no global input.
 	// The page channel was resolved while observing, so nothing is inferred from attempted typing.
 	if element == nil && (action.Type == "typeText" || action.Type == "pressKey") {
@@ -471,7 +483,7 @@ func (d *linuxDesktop) ActWithDelivery(ctx context.Context, sdkTarget sdkruntime
 		if err != nil {
 			return "", err
 		}
-		return "global", sdkError(d.engine.Drag(ctx, target, from, to))
+		return "global", sdkError(d.engine.DragObserved(ctx, target, native, from, to))
 	default:
 		return "", sdkruntime.Error("UNSUPPORTED_CAPABILITY", "Unknown action")
 	}
