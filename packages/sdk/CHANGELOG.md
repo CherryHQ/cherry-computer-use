@@ -1,5 +1,11 @@
 # @cherrystudio/computer-use
 
+## 0.4.1
+
+### Patch Changes
+
+- [#48](https://github.com/CherryHQ/cherry-computer-use/pull/48) [`3edbc26`](https://github.com/CherryHQ/cherry-computer-use/commit/3edbc26d6baaff00cf91a321fad8a722d363bb92) Thanks [@DeJeune](https://github.com/DeJeune)! - On macOS, report hidden web content as unavailable, restore window scrolling after screenshot-only observations, and acquire opted-in Locked Use protection before checking activity for a launch. Surface unconfirmed task startup cleanup and notify hosts through the desktop coordinator's cleanupUnconfirmed signal.
+
 ## 0.4.0
 
 ### Minor Changes
