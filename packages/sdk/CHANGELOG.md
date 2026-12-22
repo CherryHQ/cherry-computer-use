@@ -1,5 +1,11 @@
 # @cherrystudio/computer-use
 
+## 0.4.2
+
+### Patch Changes
+
+- [#50](https://github.com/CherryHQ/cherry-computer-use/pull/50) [`9579758`](https://github.com/CherryHQ/cherry-computer-use/commit/95797583e6ccc20266e54879d53328e582652f1c) Thanks [@DeJeune](https://github.com/DeJeune)! - Prevent memory growth while the macOS permission window stays open by reusing unchanged permission cards.
+
 ## 0.4.1
 
 ### Patch Changes
