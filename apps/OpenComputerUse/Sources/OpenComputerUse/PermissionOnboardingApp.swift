@@ -217,6 +217,8 @@ private enum PermissionOnboardingLayout {
 
 @MainActor
 final class PermissionContentController: NSViewController {
+    private enum CardState { case granted, allow, guidance, restart }
+
     weak var delegate: PermissionContentControllerDelegate?
 
     private let backgroundView = GradientBackgroundView()
@@ -229,6 +231,7 @@ final class PermissionContentController: NSViewController {
     private let refreshTimerInterval: TimeInterval = 0.25
     private let relaunchPromptDelay: TimeInterval = 1.5
 
+    private var renderedCards: [CardState]?
     private var activeGuidance: SystemPermissionKind?
     private var refreshTimer: Timer?
     private var diagnostics: PermissionDiagnostics
@@ -383,21 +386,29 @@ final class PermissionContentController: NSViewController {
     }
 
     private func refreshUI() {
+        let states = permissions.map { permission -> CardState in
+            if diagnostics.isGranted(permission) { return .granted }
+            if restartRequired(for: permission) { return .restart }
+            return activeGuidance == permission ? .guidance : .allow
+        }
+        // Reattaching controls on every poll accumulates AppKit key-value dependencies.
+        guard states != renderedCards else { return }
+        renderedCards = states
+
         cardsContainer.arrangedSubviews.forEach { subview in
             cardsContainer.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
 
-        for permission in permissions {
-            let restartRequired = restartRequired(for: permission)
-            if activeGuidance == permission, !diagnostics.isGranted(permission), !restartRequired {
+        for (permission, state) in zip(permissions, states) {
+            if state == .guidance {
                 let placeholder = GuidancePlaceholderView()
                 cardsContainer.addArrangedSubview(placeholder)
                 placeholder.widthAnchor.constraint(equalToConstant: PermissionOnboardingLayout.cardWidth).isActive = true
                 continue
             }
 
-            let card = PermissionCardView(permission: permission, diagnostics: diagnostics, restartRequired: restartRequired)
+            let card = PermissionCardView(permission: permission, diagnostics: diagnostics, restartRequired: state == .restart)
             card.onAllow = { [weak self] requestedPermission, sourceFrameInScreen in
                 guard let self else {
                     return
@@ -414,7 +425,7 @@ final class PermissionContentController: NSViewController {
             card.widthAnchor.constraint(equalToConstant: PermissionOnboardingLayout.cardWidth).isActive = true
         }
 
-        completionLabel.isHidden = !permissions.allSatisfy { diagnostics.isGranted($0) }
+        completionLabel.isHidden = !states.allSatisfy { $0 == .granted }
     }
 
     private func restartRequired(for permission: SystemPermissionKind) -> Bool {
