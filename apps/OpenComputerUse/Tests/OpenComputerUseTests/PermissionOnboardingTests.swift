@@ -4,6 +4,18 @@ import XCTest
 
 final class PermissionOnboardingTests: XCTestCase {
     @MainActor
+    func testUnchangedGuidanceKeepsTheExistingPermissionCard() throws {
+        _ = NSApplication.shared
+        let controller = PermissionContentController(permissions: [.screenRecording], sdkSession: true)
+        defer { controller.stopRefreshing() }
+        let card = try XCTUnwrap(descendants(controller.view).first { $0 is PermissionCardView })
+
+        controller.setActiveGuidance(nil)
+
+        XCTAssertTrue(card.isDescendant(of: controller.view))
+    }
+
+    @MainActor
     func testWindowDismissalFinishesTheSDKSessionExactlyOnce() async {
         _ = NSApplication.shared
         var dismissals = 0
